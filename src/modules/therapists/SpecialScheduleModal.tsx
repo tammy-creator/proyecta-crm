@@ -26,7 +26,7 @@ export const SpecialScheduleModal: React.FC<SpecialScheduleModalProps> = ({
     const activeTherapists = useMemo(() => therapists.filter(t => t.isActive !== false), [therapists]);
 
     const [activeTab, setActiveTab] = useState<'create' | 'list'>('create');
-    const [selectedDates, setSelectedDates] = useState<string[]>(['2026-10-30', '2026-11-02', '2026-11-03']);
+    const [selectedDates, setSelectedDates] = useState<string[]>([]);
     const [newDateInput, setNewDateInput] = useState<string>('');
     const [blocks, setBlocks] = useState<WorkingHours[]>(DEFAULT_BLOCKS);
     const [isWorkingDay, setIsWorkingDay] = useState<boolean>(true);
@@ -338,31 +338,6 @@ export const SpecialScheduleModal: React.FC<SpecialScheduleModalProps> = ({
                                     }}
                                 >
                                     <Plus size={14} /> Añadir fecha
-                                </button>
-
-                                <span style={{ fontSize: '11px', color: '#94a3b8', marginLeft: 'auto' }}>
-                                    Accesos rápidos:
-                                </span>
-                                <button
-                                    type="button"
-                                    onClick={() => handleAddDate('2026-10-30')}
-                                    style={{ fontSize: '11px', padding: '2px 6px', border: '1px solid #e2e8f0', borderRadius: '4px', background: '#f8fafc', cursor: 'pointer' }}
-                                >
-                                    Vie 30/10
-                                </button>
-                                <button
-                                    type="button"
-                                    onClick={() => handleAddDate('2026-11-02')}
-                                    style={{ fontSize: '11px', padding: '2px 6px', border: '1px solid #e2e8f0', borderRadius: '4px', background: '#f8fafc', cursor: 'pointer' }}
-                                >
-                                    Lun 02/11
-                                </button>
-                                <button
-                                    type="button"
-                                    onClick={() => handleAddDate('2026-11-03')}
-                                    style={{ fontSize: '11px', padding: '2px 6px', border: '1px solid #e2e8f0', borderRadius: '4px', background: '#f8fafc', cursor: 'pointer' }}
-                                >
-                                    Mar 03/11
                                 </button>
                             </div>
                         </div>

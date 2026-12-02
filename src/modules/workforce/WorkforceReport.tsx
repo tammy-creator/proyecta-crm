@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { 
     format, 
     parseISO, 
@@ -99,6 +99,10 @@ const WorkforceReport: React.FC = () => {
     const [allVacations, setAllVacations] = useState<Attendance[]>([]);
     const [vacationLoading, setVacationLoading] = useState(false);
     const [selectedDayAbsences, setSelectedDayAbsences] = useState<{ day: Date, absences: (Attendance & { therapistName?: string })[] } | null>(null);
+    const [isSavingAttendance, setIsSavingAttendance] = useState(false);
+    const isSavingAttendanceRef = useRef(false);
+    const [isCleaningDuplicates, setIsCleaningDuplicates] = useState(false);
+    const [historyTypeFilter, setHistoryTypeFilter] = useState<'all' | 'holiday' | 'vacation' | 'paid_leave' | 'sick_leave'>('all');
     const [sigViewMode, setSigViewMode] = useState<'cards' | 'table'>('cards');
     const [sigStatusFilter, setSigStatusFilter] = useState<'all' | 'signed' | 'pending'>('all');
     const [showAllHistory, setShowAllHistory] = useState(false);
@@ -229,11 +233,123 @@ const WorkforceReport: React.FC = () => {
         }
     };
 
+    // Detect duplicate absence/holiday entries (same therapist + type + start/end calendar dates)
+    const duplicateVacationIds = useMemo(() => {
+        const seen = new Set<string>();
+        const dupIds = new Set<string>();
+        const sorted = [...allVacations].sort((a, b) => (a.id || '').localeCompare(b.id || ''));
+        sorted.forEach(v => {
+            if (!v.id || !v.startTime) return;
+            const startDayStr = format(parseISO(v.startTime), 'yyyy-MM-dd');
+            const endDayStr = v.endTime ? format(parseISO(v.endTime), 'yyyy-MM-dd') : startDayStr;
+            const key = `${v.therapistId || ''}|${v.type}|${startDayStr}|${endDayStr}`;
+            if (seen.has(key)) {
+                dupIds.add(v.id);
+            } else {
+                seen.add(key);
+            }
+        });
+        return dupIds;
+    }, [allVacations]);
+
+    const handleCleanupDuplicates = async (scope: 'visible' | 'year' = 'year') => {
+        if (isCleaningDuplicates) return;
+        const adminInfo = currentUser ? { id: currentUser.id, name: currentUser.name || 'Admin' } : undefined;
+        if (!adminInfo) return;
+
+        setIsCleaningDuplicates(true);
+        try {
+            let recordsToInspect: Attendance[] = allVacations;
+
+            if (scope === 'year') {
+                const currentYear = format(new Date(), 'yyyy');
+                let query = supabase
+                    .from('attendance')
+                    .select('*')
+                    .neq('type', 'work')
+                    .gte('start_time', `${currentYear}-01-01T00:00:00Z`)
+                    .lte('start_time', `${currentYear}-12-31T23:59:59Z`)
+                    .order('id', { ascending: true });
+
+                if (selectedTherapistId !== 'all') {
+                    query = query.eq('therapist_id', selectedTherapistId);
+                }
+
+                const { data, error } = await query;
+                if (error) throw error;
+                recordsToInspect = (data || []).map(d => ({
+                    id: d.id,
+                    userId: d.user_id,
+                    therapistId: d.therapist_id,
+                    startTime: d.start_time,
+                    endTime: d.end_time,
+                    type: d.type as AttendanceType,
+                    notes: d.notes
+                }));
+            }
+
+            const seen = new Set<string>();
+            const toDeleteIds: string[] = [];
+            const sorted = [...recordsToInspect].sort((a, b) => (a.id || '').localeCompare(b.id || ''));
+
+            sorted.forEach(v => {
+                if (!v.id || !v.startTime) return;
+                const startDayStr = format(parseISO(v.startTime), 'yyyy-MM-dd');
+                const endDayStr = v.endTime ? format(parseISO(v.endTime), 'yyyy-MM-dd') : startDayStr;
+                const key = `${v.therapistId || ''}|${v.type}|${startDayStr}|${endDayStr}`;
+                if (seen.has(key)) {
+                    toDeleteIds.push(v.id);
+                } else {
+                    seen.add(key);
+                }
+            });
+
+            if (toDeleteIds.length === 0) {
+                showToast("No se encontraron registros duplicados.", "info");
+                return;
+            }
+
+            let deleted = 0;
+            let failed = 0;
+            for (const id of toDeleteIds) {
+                try {
+                    await deleteAttendance(id, adminInfo);
+                    deleted++;
+                } catch (err) {
+                    console.error(`Error deleting duplicate ${id}:`, err);
+                    failed++;
+                }
+            }
+
+            const deletedSet = new Set(toDeleteIds);
+            setAllVacations(prev => prev.filter(v => !v.id || !deletedSet.has(v.id)));
+            setSelectedDayAbsences(prev => prev ? {
+                ...prev,
+                absences: prev.absences.filter(a => !a.id || !deletedSet.has(a.id))
+            } : null);
+            await fetchData();
+
+            showToast(
+                `Se han eliminado ${deleted} registros duplicados correctamente.${failed > 0 ? ` (${failed} fallos)` : ''}`,
+                failed > 0 ? "info" : "success"
+            );
+        } catch (error: any) {
+            console.error("Error cleaning up duplicates:", error);
+            showToast(`Error al limpiar duplicados: ${error.message || 'Error desconocido'}`, "error");
+        } finally {
+            setIsCleaningDuplicates(false);
+        }
+    };
+
     const handleDeleteFromHistory = async (id: string) => {
         try {
             const adminInfo = currentUser ? { id: currentUser.id, name: currentUser.name || 'Admin' } : undefined;
             await deleteAttendance(id, adminInfo);
             setAllVacations(prev => prev.filter(v => v.id !== id));
+            setSelectedDayAbsences(prev => prev ? {
+                ...prev,
+                absences: prev.absences.filter(a => a.id !== id)
+            } : null);
             fetchData();
         } catch (error: any) {
             console.error("Error deleting from history:", error);
@@ -245,12 +361,29 @@ const WorkforceReport: React.FC = () => {
     const handleSaveAttendance = async (e?: React.FormEvent, skipAdherenceCheck: boolean = false) => {
         if (e) e.preventDefault();
         if (!editingRecord || !selectedTherapistId) return;
+        if (isSavingAttendanceRef.current) return;
+
+        isSavingAttendanceRef.current = true;
+        setIsSavingAttendance(true);
 
         const adminInfo = currentUser ? { id: currentUser.id, name: currentUser.name } : undefined;
 
+        try {
         // NEW: Special handling for Global Holidays
         if (editingRecord.type === 'holiday' && editingRecord.isGlobal) {
             try {
+                const rawStart = parseISO(editingRecord.startTime!);
+                const rawEnd = editingRecord.endTime ? parseISO(editingRecord.endTime) : rawStart;
+                if (rawEnd < rawStart) {
+                    showToast("La fecha de fin no puede ser anterior a la fecha de inicio.", "error");
+                    return;
+                }
+
+                const normalizedStart = startOfDay(rawStart);
+                const normalizedEnd = endOfDay(rawEnd);
+                const targetStartDayStr = format(normalizedStart, 'yyyy-MM-dd');
+                const targetEndDayStr = format(normalizedEnd, 'yyyy-MM-dd');
+
                 // Fetch all user accounts to match therapists
                 const { data: userAccounts, error: uaError } = await supabase
                     .from('user_accounts')
@@ -265,11 +398,37 @@ const WorkforceReport: React.FC = () => {
                     return;
                 }
 
+                // Check existing holidays around this period to avoid duplicates
+                const checkRangeStart = new Date(normalizedStart.getTime() - 24 * 60 * 60 * 1000).toISOString();
+                const checkRangeEnd = new Date(normalizedEnd.getTime() + 24 * 60 * 60 * 1000).toISOString();
+                const { data: existingHolidays } = await supabase
+                    .from('attendance')
+                    .select('id, therapist_id, start_time, end_time')
+                    .eq('type', 'holiday')
+                    .gte('start_time', checkRangeStart)
+                    .lte('start_time', checkRangeEnd);
+
+                const alreadyHasHoliday = new Set<string>();
+                (existingHolidays || []).forEach(h => {
+                    if (!h.therapist_id || !h.start_time) return;
+                    const hStartStr = format(parseISO(h.start_time), 'yyyy-MM-dd');
+                    const hEndStr = h.end_time ? format(parseISO(h.end_time), 'yyyy-MM-dd') : hStartStr;
+                    if (hStartStr === targetStartDayStr && hEndStr === targetEndDayStr) {
+                        alreadyHasHoliday.add(h.therapist_id);
+                    }
+                });
+
                 let successCount = 0;
+                let skippedCount = 0;
                 let failCount = 0;
                 let noAccountCount = 0;
 
                 for (const t of therapistsToRecord) {
+                    if (alreadyHasHoliday.has(t.id)) {
+                        skippedCount++;
+                        continue;
+                    }
+
                     // Try to match by therapist_id first, then by email (case-insensitive)
                     const tUserAccount = userAccounts?.find(ua => ua.therapist_id === t.id) || 
                                        (t.email ? userAccounts?.find(ua => ua.email?.toLowerCase() === t.email?.toLowerCase()) : null);
@@ -281,8 +440,8 @@ const WorkforceReport: React.FC = () => {
                             await addAttendance({
                                 userId: userId,
                                 therapistId: t.id,
-                                startTime: editingRecord.startTime,
-                                endTime: editingRecord.endTime,
+                                startTime: normalizedStart.toISOString(),
+                                endTime: normalizedEnd.toISOString(),
                                 type: 'holiday',
                                 notes: editingRecord.notes ? `(FESTIVO GLOBAL) ${editingRecord.notes}` : 'FESTIVO GLOBAL'
                             }, adminInfo);
@@ -298,10 +457,15 @@ const WorkforceReport: React.FC = () => {
 
                 setIsAbsenceModalOpen(false);
                 setEditingRecord(null);
-                fetchData();
+                await fetchData();
                 
                 if (successCount > 0) {
-                    showToast(`Festivo global registrado para ${successCount} terapeutas.${failCount > 0 ? ` (${failCount} fallos)` : ''}${noAccountCount > 0 ? `. ${noAccountCount} terapeutas no tienen cuenta vinculada.` : ''}`, "success");
+                    showToast(
+                        `Festivo global registrado para ${successCount} terapeutas.${skippedCount > 0 ? ` (${skippedCount} ya lo tenían registrado)` : ''}${failCount > 0 ? ` (${failCount} fallos)` : ''}${noAccountCount > 0 ? `. ${noAccountCount} terapeutas no tienen cuenta vinculada.` : ''}`,
+                        "success"
+                    );
+                } else if (skippedCount > 0) {
+                    showToast(`Este festivo ya estaba registrado para todas las terapeutas (${skippedCount}). No se crearon duplicados.`, "info");
                 } else {
                     showToast(`No se ha podido registrar nada. ${noAccountCount} terapeutas sin cuenta vinculada. Total cuentas encontradas: ${userAccounts?.length || 0}`, "error");
                 }
@@ -508,6 +672,10 @@ const WorkforceReport: React.FC = () => {
         } catch (error: any) {
             console.error("Error saving attendance:", error);
             showToast(`Error al guardar el registro: ${error?.message || 'Error desconocido'}`, "error");
+        }
+        } finally {
+            isSavingAttendanceRef.current = false;
+            setIsSavingAttendance(false);
         }
     };
 
@@ -1414,23 +1582,48 @@ const WorkforceReport: React.FC = () => {
                                                 <button 
                                                     className="btn-close-minimal"
                                                     onClick={() => setSelectedDayAbsences(null)}
-                                                    style={{ marginLeft: 'auto', border: 'none', background: 'transparent', cursor: 'pointer', opacity: 0.5 }}
+                                                    style={{ marginLeft: 'auto', border: 'none', background: 'transparent', cursor: 'pointer', opacity: 0.6 }}
+                                                    title="Cerrar detalle"
                                                 >
-                                                    <Trash2 size={16} />
+                                                    <X size={16} />
                                                 </button>
                                             </div>
                                             <div className="detail-list" style={{ marginTop: '0.75rem' }}>
-                                                {selectedDayAbsences.absences.map(abs => (
-                                                    <div key={abs.id} className="detail-item" style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', padding: '0.5rem 0', borderBottom: '1px solid #f1f5f9' }}>
-                                                        <div className={`detail-indicator`} style={{ width: '8px', height: '8px', borderRadius: '50%', backgroundColor: abs.type === 'vacation' ? '#3b82f6' : abs.type === 'holiday' ? '#f59e0b' : abs.type === 'paid_leave' ? '#8b5cf6' : '#f97316' }} />
-                                                        <div className="detail-info">
-                                                            <div className="detail-name" style={{ fontWeight: 500, fontSize: '0.9rem' }}>{abs.therapistName}</div>
+                                                {selectedDayAbsences.absences.map(abs => {
+                                                    const isDup = abs.id ? duplicateVacationIds.has(abs.id) : false;
+                                                    return (
+                                                    <div key={abs.id} className="detail-item" style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', padding: '0.5rem 0', borderBottom: '1px solid #f1f5f9', backgroundColor: isDup ? '#fef2f2' : 'transparent', borderRadius: isDup ? '6px' : 0, paddingLeft: isDup ? '0.4rem' : 0, paddingRight: isDup ? '0.4rem' : 0 }}>
+                                                        <div className={`detail-indicator`} style={{ width: '8px', height: '8px', borderRadius: '50%', flexShrink: 0, backgroundColor: abs.type === 'vacation' ? '#3b82f6' : abs.type === 'holiday' ? '#f59e0b' : abs.type === 'paid_leave' ? '#8b5cf6' : '#f97316' }} />
+                                                        <div className="detail-info" style={{ flex: 1, minWidth: 0 }}>
+                                                            <div className="detail-name" style={{ fontWeight: 500, fontSize: '0.9rem', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                                                                <span>{abs.therapistName}</span>
+                                                                {isDup && (
+                                                                    <span style={{ fontSize: '0.65rem', fontWeight: 700, padding: '1px 5px', borderRadius: '999px', background: '#fee2e2', color: '#b91c1c', border: '1px solid #fecaca' }}>
+                                                                        Duplicado
+                                                                    </span>
+                                                                )}
+                                                            </div>
                                                             <div className="detail-type" style={{ fontSize: '0.75rem', color: '#64748b' }}>
                                                                 {abs.type === 'vacation' ? 'Vacaciones' : abs.type === 'holiday' ? 'Festivo' : abs.type === 'paid_leave' ? 'Permiso justificado' : 'Baja médica'}
+                                                                {abs.startTime && abs.endTime && !isSameDay(parseISO(abs.startTime), parseISO(abs.endTime)) && (
+                                                                    <span> ({format(parseISO(abs.startTime), 'dd/MM')} - {format(parseISO(abs.endTime), 'dd/MM')})</span>
+                                                                )}
                                                             </div>
                                                         </div>
+                                                        {currentUser?.role === 'ADMIN' && abs.id && (
+                                                            <button
+                                                                type="button"
+                                                                className="wf-action-btn wf-action-delete"
+                                                                onClick={() => handleDeleteFromHistory(abs.id!)}
+                                                                title="Eliminar este registro"
+                                                                style={{ flexShrink: 0 }}
+                                                            >
+                                                                <Trash2 size={14} />
+                                                            </button>
+                                                        )}
                                                     </div>
-                                                ))}
+                                                    );
+                                                })}
                                             </div>
                                         </div>
                                     ) : (
@@ -1440,6 +1633,44 @@ const WorkforceReport: React.FC = () => {
                                         </div>
                                     )}
                                 </div>
+
+                                {duplicateVacationIds.size > 0 && currentUser?.role === 'ADMIN' && (
+                                    <div style={{
+                                        marginBottom: '1rem',
+                                        padding: '0.75rem 0.9rem',
+                                        borderRadius: '10px',
+                                        background: '#fef2f2',
+                                        border: '1px solid #fecaca',
+                                        display: 'flex',
+                                        alignItems: 'center',
+                                        justifyContent: 'space-between',
+                                        gap: '0.75rem',
+                                        flexWrap: 'wrap'
+                                    }}>
+                                        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', color: '#991b1b', fontSize: '0.8rem' }}>
+                                            <AlertCircle size={16} style={{ flexShrink: 0 }} />
+                                            <span><strong>{duplicateVacationIds.size} duplicados</strong> detectados en el historial.</span>
+                                        </div>
+                                        <button
+                                            type="button"
+                                            disabled={isCleaningDuplicates}
+                                            onClick={() => handleCleanupDuplicates('year')}
+                                            style={{
+                                                padding: '5px 10px',
+                                                borderRadius: '7px',
+                                                border: 'none',
+                                                background: '#dc2626',
+                                                color: '#ffffff',
+                                                fontSize: '0.76rem',
+                                                fontWeight: 700,
+                                                cursor: isCleaningDuplicates ? 'wait' : 'pointer',
+                                                opacity: isCleaningDuplicates ? 0.7 : 1
+                                            }}
+                                        >
+                                            {isCleaningDuplicates ? 'Limpiando...' : 'Limpiar Duplicados'}
+                                        </button>
+                                    </div>
+                                )}
 
                                 <div className="wf-table-wrapper" style={{ maxHeight: '350px', overflowY: 'auto' }}>
                                     <div className="wf-history-header">
@@ -1465,15 +1696,25 @@ const WorkforceReport: React.FC = () => {
                                             {allVacations.length === 0 ? (
                                                 <tr>
                                                     <td colSpan={3} style={{ textAlign: 'center', padding: '1rem', color: '#64748b', fontSize: '0.8rem' }}>
-                                                        Cargando historial...
+                                                        No hay ausencias registradas en este periodo.
                                                     </td>
                                                 </tr>
                                             ) : (
-                                                allVacations.map(v => (
-                                                    <tr key={v.id}>
-                                                        <td style={{ fontWeight: 500 }}>{therapists.find(t => t.id === v.therapistId)?.fullName || '—'}</td>
+                                                allVacations.map(v => {
+                                                    const isDup = v.id ? duplicateVacationIds.has(v.id) : false;
+                                                    return (
+                                                    <tr key={v.id} style={isDup ? { backgroundColor: '#fef2f2' } : undefined}>
+                                                        <td style={{ fontWeight: 500 }}>
+                                                            {therapists.find(t => t.id === v.therapistId)?.fullName || '—'}
+                                                            {isDup && (
+                                                                <span style={{ marginLeft: '6px', fontSize: '0.62rem', fontWeight: 700, padding: '1px 5px', borderRadius: '999px', background: '#fee2e2', color: '#b91c1c' }}>
+                                                                    Dup.
+                                                                </span>
+                                                            )}
+                                                        </td>
                                                         <td>
                                                             {v.startTime ? format(parseISO(v.startTime), 'dd/MM/yyyy') : '—'}
+                                                            {v.startTime && v.endTime && !isSameDay(parseISO(v.startTime), parseISO(v.endTime)) ? ` - ${format(parseISO(v.endTime), 'dd/MM')}` : ''}
                                                         </td>
                                                         <td>
                                                             <span className={`wf-badge ${v.type === 'vacation' ? 'wf-badge-vacation' : v.type === 'holiday' ? 'wf-badge-holiday' : v.type === 'paid_leave' ? 'wf-badge-paid-leave' : 'wf-badge-sick'}`} style={{ fontSize: '0.65rem', padding: '0px 4px' }}>
@@ -1481,7 +1722,8 @@ const WorkforceReport: React.FC = () => {
                                                             </span>
                                                         </td>
                                                     </tr>
-                                                ))
+                                                    );
+                                                })
                                             )}
                                         </tbody>
                                     </table>
@@ -2132,11 +2374,13 @@ const WorkforceReport: React.FC = () => {
                         />
                     </div>
                     <div className="wf-form-footer">
-                        <button type="button" className="wf-btn-cancel" onClick={() => setIsEditModalOpen(false)}>Cancelar</button>
-                        <button type="submit" className="wf-btn-save">
-                            {editingRecord?.type === 'work' 
-                                ? (editingRecord?.id ? 'Guardar Cambios' : 'Registrar Jornada') 
-                                : `Guardar ${editingRecord?.type === 'vacation' ? 'Vacaciones' : editingRecord?.type === 'holiday' ? 'Festivo' : editingRecord?.type === 'paid_leave' ? 'Permiso' : 'Baja'}`}
+                        <button type="button" className="wf-btn-cancel" disabled={isSavingAttendance} onClick={() => setIsEditModalOpen(false)}>Cancelar</button>
+                        <button type="submit" className="wf-btn-save" disabled={isSavingAttendance} style={{ opacity: isSavingAttendance ? 0.7 : 1, cursor: isSavingAttendance ? 'wait' : 'pointer' }}>
+                            {isSavingAttendance
+                                ? 'Guardando...'
+                                : editingRecord?.type === 'work' 
+                                    ? (editingRecord?.id ? 'Guardar Cambios' : 'Registrar Jornada') 
+                                    : `Guardar ${editingRecord?.type === 'vacation' ? 'Vacaciones' : editingRecord?.type === 'holiday' ? 'Festivo' : editingRecord?.type === 'paid_leave' ? 'Permiso' : 'Baja'}`}
                         </button>
                     </div>
                 </form>
@@ -2272,8 +2516,10 @@ const WorkforceReport: React.FC = () => {
                         />
                     </div>
                     <div className="wf-form-footer">
-                        <button type="button" className="wf-btn-cancel" onClick={() => setIsAbsenceModalOpen(false)}>Cancelar</button>
-                        <button type="submit" className="wf-btn-save">Registrar Periodo</button>
+                        <button type="button" className="wf-btn-cancel" disabled={isSavingAttendance} onClick={() => setIsAbsenceModalOpen(false)}>Cancelar</button>
+                        <button type="submit" className="wf-btn-save" disabled={isSavingAttendance} style={{ opacity: isSavingAttendance ? 0.7 : 1, cursor: isSavingAttendance ? 'wait' : 'pointer' }}>
+                            {isSavingAttendance ? 'Guardando...' : 'Registrar Periodo'}
+                        </button>
                     </div>
                 </form>
             </Modal>
@@ -2331,60 +2577,164 @@ const WorkforceReport: React.FC = () => {
         <Modal
             isOpen={isVacationListModalOpen}
             onClose={() => setIsVacationListModalOpen(false)}
+            maxWidth="760px"
             title={`Historial de Ausencias: ${selectedTherapistId === 'all' ? 'Todo el Equipo' : (therapists.find(t => t.id === selectedTherapistId)?.fullName || 'Terapeuta')}`}
         >
-            <div className="wf-vacation-list" style={{ maxHeight: '60vh', overflowY: 'auto' }}>
+            {/* Filter pills + Duplicate cleanup alert */}
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem', marginBottom: '0.85rem' }}>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.5rem', flexWrap: 'wrap' }}>
+                    <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+                        {[
+                            { key: 'all', label: 'Todos' },
+                            { key: 'holiday', label: 'Festivos' },
+                            { key: 'vacation', label: 'Vacaciones' },
+                            { key: 'paid_leave', label: 'Permisos' },
+                            { key: 'sick_leave', label: 'Bajas' }
+                        ].map(tab => {
+                            const count = tab.key === 'all'
+                                ? allVacations.length
+                                : allVacations.filter(v => v.type === tab.key).length;
+                            const active = historyTypeFilter === tab.key;
+                            return (
+                                <button
+                                    key={tab.key}
+                                    type="button"
+                                    onClick={() => setHistoryTypeFilter(tab.key as any)}
+                                    style={{
+                                        padding: '4px 10px',
+                                        borderRadius: '999px',
+                                        fontSize: '0.76rem',
+                                        fontWeight: active ? 700 : 500,
+                                        border: active ? '1px solid #0284c7' : '1px solid #e2e8f0',
+                                        background: active ? '#e0f2fe' : '#f8fafc',
+                                        color: active ? '#0369a1' : '#475569',
+                                        cursor: 'pointer'
+                                    }}
+                                >
+                                    {tab.label} ({count})
+                                </button>
+                            );
+                        })}
+                    </div>
+
+                    {currentUser?.role === 'ADMIN' && duplicateVacationIds.size > 0 && (
+                        <button
+                            type="button"
+                            disabled={isCleaningDuplicates}
+                            onClick={() => handleCleanupDuplicates('year')}
+                            style={{
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                gap: '6px',
+                                padding: '6px 12px',
+                                borderRadius: '8px',
+                                border: 'none',
+                                background: '#dc2626',
+                                color: '#ffffff',
+                                fontSize: '0.78rem',
+                                fontWeight: 700,
+                                cursor: isCleaningDuplicates ? 'wait' : 'pointer',
+                                opacity: isCleaningDuplicates ? 0.7 : 1
+                            }}
+                        >
+                            <Trash2 size={14} />
+                            <span>{isCleaningDuplicates ? 'Limpiando...' : `Limpiar ${duplicateVacationIds.size} duplicados`}</span>
+                        </button>
+                    )}
+                </div>
+
+                {duplicateVacationIds.size > 0 && (
+                    <div style={{
+                        padding: '0.65rem 0.9rem',
+                        borderRadius: '8px',
+                        background: '#fef2f2',
+                        border: '1px solid #fecaca',
+                        color: '#991b1b',
+                        fontSize: '0.78rem',
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: '8px'
+                    }}>
+                        <AlertCircle size={15} style={{ flexShrink: 0 }} />
+                        <span>
+                            Se han detectado <strong>{duplicateVacationIds.size} registros duplicados</strong> (marcados en rojo). Al pulsar <strong>Limpiar duplicados</strong> se conservará automáticamente 1 único registro por terapeuta y fecha.
+                        </span>
+                    </div>
+                )}
+            </div>
+
+            <div className="wf-vacation-list" style={{ maxHeight: '55vh', overflowY: 'auto' }}>
                 {vacationLoading ? (
                     <div className="wf-loading"><div className="wf-spinner"></div></div>
-                ) : allVacations.length === 0 ? (
-                    <p style={{ textAlign: 'center', padding: '2rem', color: '#64748b' }}>
-                        No se han registrado periodos de vacaciones o bajas {selectedTherapistId === 'all' ? 'para el equipo' : 'para este terapeuta'}.
-                    </p>
-                ) : (
-                    <table className="wf-table" style={{ width: '100%' }}>
-                        <thead style={{ position: 'sticky', top: 0, zIndex: 1, background: '#f8fafc' }}>
-                            <tr>
-                                {selectedTherapistId === 'all' && <th>Terapeuta</th>}
-                                <th>Fecha</th>
-                                <th>Tipo</th>
-                                <th>Notas</th>
-                                <th style={{ textAlign: 'right' }}>Acciones</th>
-                            </tr>
-                        </thead>
-                        <tbody>
-                            {allVacations.map(v => (
-                                <tr key={v.id}>
-                                    {selectedTherapistId === 'all' && (
-                                        <td style={{ fontSize: '0.85rem', fontWeight: 500 }}>
-                                            {therapists.find(t => t.id === v.therapistId)?.fullName || '—'}
-                                        </td>
-                                    )}
-                                    <td style={{ fontSize: '0.85rem' }}>
-                                        {v.startTime ? format(parseISO(v.startTime), 'dd/MM/yyyy') : '—'}
-                                        {v.endTime && isSameDay(parseISO(v.startTime), parseISO(v.endTime)) ? '' : v.endTime ? ` al ${format(parseISO(v.endTime), 'dd/MM/yyyy')}` : ''}
-                                    </td>
-                                    <td>
-                                        <span className={`wf-badge ${v.type === 'vacation' ? 'wf-badge-vacation' : v.type === 'holiday' ? 'wf-badge-holiday' : v.type === 'paid_leave' ? 'wf-badge-paid-leave' : 'wf-badge-sick'}`}>
-                                            {v.type === 'vacation' ? 'Vacaciones' : v.type === 'holiday' ? 'Festivo' : v.type === 'paid_leave' ? 'Permiso Justificado' : 'Baja'}
-                                        </span>
-                                    </td>
-                                    <td style={{ fontSize: '0.8rem', color: '#64748b', maxWidth: '160px', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }} title={v.notes || ''}>
-                                        {v.notes || '—'}
-                                    </td>
-                                    <td style={{ textAlign: 'right' }}>
-                                        <button 
-                                            className="wf-action-btn wf-action-delete"
-                                            onClick={() => handleDeleteFromHistory(v.id!)}
-                                            title="Eliminar registro"
-                                        >
-                                            <Trash2 size={14} />
-                                        </button>
-                                    </td>
+                ) : (() => {
+                    const filteredHistory = historyTypeFilter === 'all'
+                        ? allVacations
+                        : allVacations.filter(v => v.type === historyTypeFilter);
+
+                    if (filteredHistory.length === 0) {
+                        return (
+                            <p style={{ textAlign: 'center', padding: '2rem', color: '#64748b' }}>
+                                No se han registrado ausencias {historyTypeFilter !== 'all' ? 'de este tipo ' : ''}{selectedTherapistId === 'all' ? 'para el equipo' : 'para este terapeuta'}.
+                            </p>
+                        );
+                    }
+
+                    return (
+                        <table className="wf-table" style={{ width: '100%' }}>
+                            <thead style={{ position: 'sticky', top: 0, zIndex: 1, background: '#f8fafc' }}>
+                                <tr>
+                                    {selectedTherapistId === 'all' && <th>Terapeuta</th>}
+                                    <th>Fecha</th>
+                                    <th>Tipo</th>
+                                    <th>Notas</th>
+                                    <th style={{ textAlign: 'right' }}>Acciones</th>
                                 </tr>
-                            ))}
-                        </tbody>
-                    </table>
-                )}
+                            </thead>
+                            <tbody>
+                                {filteredHistory.map(v => {
+                                    const isDup = v.id ? duplicateVacationIds.has(v.id) : false;
+                                    return (
+                                    <tr key={v.id} style={isDup ? { backgroundColor: '#fef2f2' } : undefined}>
+                                        {selectedTherapistId === 'all' && (
+                                            <td style={{ fontSize: '0.85rem', fontWeight: 500 }}>
+                                                {therapists.find(t => t.id === v.therapistId)?.fullName || '—'}
+                                            </td>
+                                        )}
+                                        <td style={{ fontSize: '0.85rem', whiteSpace: 'nowrap' }}>
+                                            {v.startTime ? format(parseISO(v.startTime), 'dd/MM/yyyy') : '—'}
+                                            {v.endTime && isSameDay(parseISO(v.startTime), parseISO(v.endTime)) ? '' : v.endTime ? ` al ${format(parseISO(v.endTime), 'dd/MM/yyyy')}` : ''}
+                                        </td>
+                                        <td>
+                                            <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                                                <span className={`wf-badge ${v.type === 'vacation' ? 'wf-badge-vacation' : v.type === 'holiday' ? 'wf-badge-holiday' : v.type === 'paid_leave' ? 'wf-badge-paid-leave' : 'wf-badge-sick'}`}>
+                                                    {v.type === 'vacation' ? 'Vacaciones' : v.type === 'holiday' ? 'Festivo' : v.type === 'paid_leave' ? 'Permiso Justificado' : 'Baja'}
+                                                </span>
+                                                {isDup && (
+                                                    <span style={{ fontSize: '0.68rem', fontWeight: 700, padding: '1px 6px', borderRadius: '999px', background: '#fee2e2', color: '#b91c1c', border: '1px solid #fecaca' }}>
+                                                        Duplicado
+                                                    </span>
+                                                )}
+                                            </div>
+                                        </td>
+                                        <td style={{ fontSize: '0.8rem', color: '#64748b', maxWidth: '160px', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }} title={v.notes || ''}>
+                                            {v.notes || '—'}
+                                        </td>
+                                        <td style={{ textAlign: 'right' }}>
+                                            <button 
+                                                className="wf-action-btn wf-action-delete"
+                                                onClick={() => handleDeleteFromHistory(v.id!)}
+                                                title="Eliminar registro"
+                                            >
+                                                <Trash2 size={14} />
+                                            </button>
+                                        </td>
+                                    </tr>
+                                    );
+                                })}
+                            </tbody>
+                        </table>
+                    );
+                })()}
             </div>
             <div className="wf-form-footer" style={{ marginTop: '1.5rem', justifyContent: 'flex-end' }}>
                 <button type="button" className="btn-secondary" onClick={() => setIsVacationListModalOpen(false)}>Cerrar</button>

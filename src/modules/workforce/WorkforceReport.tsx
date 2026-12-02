@@ -1498,8 +1498,11 @@ const WorkforceReport: React.FC = () => {
                                 </div>
 
                                 <div className="holidays-grid">
-                                    {['Lun', 'Mar', 'Mie', 'Jue', 'Vie', 'Sab', 'Dom'].map(d => (
+                                    {['Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb', 'Dom'].map(d => (
                                         <div key={d} className="holidays-grid-day-label">{d}</div>
+                                    ))}
+                                    {Array.from({ length: daysInMonth.length > 0 ? (daysInMonth[0].getDay() + 6) % 7 : 0 }).map((_, idx) => (
+                                        <div key={`empty-${idx}`} className="holiday-day-empty" aria-hidden="true" />
                                     ))}
                                     {daysInMonth.map(day => {
                                         const dDate = startOfDay(day);

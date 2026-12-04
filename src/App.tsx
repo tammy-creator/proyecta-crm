@@ -5,6 +5,7 @@ import TherapistList from './modules/therapists/TherapistList';
 import PatientList from './modules/patients/PatientList';
 import CalendarView from './modules/calendar/CalendarView';
 import BillingView from './modules/billing/BillingView';
+import CampsView from './modules/camps/CampsView';
 import AdminView from './modules/admin/AdminView';
 import WaitingList from './modules/patients/WaitingList';
 import WorkforceReport from './modules/workforce/WorkforceReport';
@@ -69,6 +70,7 @@ const AppRoutes = () => {
         <Route path="waiting-list" element={<WaitingList />} />
         <Route path="calls" element={<CallRegistry />} />
         <Route path="billing" element={<BillingView />} />
+        <Route path="camps" element={<CampsView />} />
         <Route path="admin" element={<AdminView />} />
       </Route>
       {/* Ruta para redirección de reseñas de WhatsApp */}

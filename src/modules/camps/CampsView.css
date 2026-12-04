@@ -1,0 +1,1130 @@
+/* ==============================================
+   CampsView — Gestión de Campus y Cobros
+   ============================================== */
+
+.camps-container {
+    animation: campsFadeIn 0.35s ease-out;
+    padding: 1.5rem 1.75rem 2.5rem;
+    max-width: 1440px;
+    width: 100%;
+    margin: 0 auto;
+    box-sizing: border-box;
+    min-height: 100vh;
+}
+
+@media (max-width: 768px) {
+    .camps-container {
+        padding: 1rem;
+    }
+}
+
+@keyframes campsFadeIn {
+    from {
+        opacity: 0;
+        transform: translateY(10px);
+    }
+    to {
+        opacity: 1;
+        transform: translateY(0);
+    }
+}
+
+/* ── Header ── */
+.camps-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: 1.25rem;
+    flex-wrap: wrap;
+    margin-bottom: 1.5rem;
+}
+
+.camps-title-block h1 {
+    font-size: 1.7rem;
+    font-weight: 800;
+    color: #1e293b;
+    margin: 0;
+    display: flex;
+    align-items: center;
+    gap: 0.65rem;
+    letter-spacing: -0.02em;
+}
+
+.camps-title-icon {
+    width: 40px;
+    height: 40px;
+    border-radius: 12px;
+    background: linear-gradient(135deg, #1A5F7A, #2b82a3);
+    color: #ffffff;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    box-shadow: 0 6px 14px -4px rgba(26, 95, 122, 0.35);
+}
+
+.camps-subtitle {
+    margin: 0.35rem 0 0;
+    font-size: 0.9rem;
+    color: #64748b;
+    font-weight: 500;
+}
+
+.camps-header-actions {
+    display: flex;
+    align-items: center;
+    gap: 0.65rem;
+    flex-wrap: wrap;
+}
+
+.camps-selector-wrap {
+    display: flex;
+    align-items: center;
+    gap: 0.45rem;
+    background: #ffffff;
+    border: 1px solid #dbe4ee;
+    border-radius: 12px;
+    padding: 0.3rem 0.5rem 0.3rem 0.75rem;
+    box-shadow: 0 2px 6px rgba(15, 23, 42, 0.04);
+}
+
+.camps-selector-wrap select {
+    border: none;
+    background: transparent;
+    font-size: 0.9rem;
+    font-weight: 700;
+    color: #1e293b;
+    outline: none;
+    padding: 0.35rem 0.5rem 0.35rem 0;
+    cursor: pointer;
+    min-width: 190px;
+}
+
+/* ── Buttons ── */
+.camps-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.45rem;
+    padding: 0.62rem 1rem;
+    border-radius: 11px;
+    font-size: 0.87rem;
+    font-weight: 700;
+    border: 1px solid transparent;
+    cursor: pointer;
+    transition: all 0.18s ease;
+    white-space: nowrap;
+}
+
+.camps-btn:disabled {
+    opacity: 0.55;
+    cursor: not-allowed;
+}
+
+.camps-btn--primary {
+    background: #1A5F7A;
+    color: #ffffff;
+    box-shadow: 0 4px 12px rgba(26, 95, 122, 0.22);
+}
+
+.camps-btn--primary:hover:not(:disabled) {
+    background: #154d63;
+    transform: translateY(-1px);
+}
+
+.camps-btn--secondary {
+    background: #ffffff;
+    color: #334155;
+    border-color: #d8e1eb;
+}
+
+.camps-btn--secondary:hover:not(:disabled) {
+    background: #f8fafc;
+    border-color: #b8c7d8;
+}
+
+.camps-btn--success {
+    background: #0f9f6e;
+    color: #ffffff;
+}
+
+.camps-btn--success:hover:not(:disabled) {
+    background: #0c875d;
+}
+
+.camps-btn--danger {
+    background: #fff1f2;
+    color: #be123c;
+    border-color: #fecdd3;
+}
+
+.camps-btn--danger:hover:not(:disabled) {
+    background: #ffe4e6;
+}
+
+.camps-btn--sm {
+    padding: 0.4rem 0.72rem;
+    font-size: 0.8rem;
+    border-radius: 9px;
+}
+
+.camps-icon-btn {
+    width: 34px;
+    height: 34px;
+    border-radius: 9px;
+    border: 1px solid transparent;
+    background: transparent;
+    color: #64748b;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    transition: all 0.15s ease;
+}
+
+.camps-icon-btn:hover {
+    background: #f1f5f9;
+    color: #1e293b;
+}
+
+.camps-icon-btn--danger:hover {
+    background: #fff1f2;
+    color: #dc2626;
+}
+
+/* ── KPI Grid ── */
+.camps-kpi-grid {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 1rem;
+    margin-bottom: 1.25rem;
+}
+
+@media (max-width: 1024px) {
+    .camps-kpi-grid {
+        grid-template-columns: repeat(2, 1fr);
+    }
+}
+
+@media (max-width: 560px) {
+    .camps-kpi-grid {
+        grid-template-columns: 1fr;
+    }
+}
+
+.camps-kpi-card {
+    background: #ffffff;
+    border-radius: 16px;
+    padding: 1.1rem 1.25rem;
+    border: 1px solid rgba(15, 23, 42, 0.06);
+    box-shadow: 0 4px 16px -4px rgba(15, 23, 42, 0.06);
+    display: flex;
+    align-items: center;
+    gap: 0.95rem;
+    transition: transform 0.2s ease, box-shadow 0.2s ease;
+}
+
+.camps-kpi-card--clickable {
+    cursor: pointer;
+}
+
+.camps-kpi-card--clickable:hover {
+    transform: translateY(-2px);
+    box-shadow: 0 10px 24px -8px rgba(15, 23, 42, 0.12);
+}
+
+.camps-kpi-icon {
+    width: 46px;
+    height: 46px;
+    border-radius: 13px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+}
+
+.camps-kpi-icon--blue {
+    background: #e0f2fe;
+    color: #0369a1;
+}
+
+.camps-kpi-icon--slate {
+    background: #eef2ff;
+    color: #4338ca;
+}
+
+.camps-kpi-icon--green {
+    background: #dcfce7;
+    color: #15803d;
+}
+
+.camps-kpi-icon--amber {
+    background: #fef3c7;
+    color: #b45309;
+}
+
+.camps-kpi-label {
+    font-size: 0.78rem;
+    font-weight: 700;
+    color: #64748b;
+    text-transform: uppercase;
+    letter-spacing: 0.03em;
+}
+
+.camps-kpi-value {
+    font-size: 1.45rem;
+    font-weight: 800;
+    color: #0f172a;
+    line-height: 1.2;
+    margin-top: 0.15rem;
+}
+
+.camps-kpi-meta {
+    font-size: 0.76rem;
+    color: #64748b;
+    margin-top: 0.18rem;
+}
+
+/* ── Camp Info & Days Strip ── */
+.camps-days-panel {
+    background: #ffffff;
+    border-radius: 16px;
+    padding: 1rem 1.25rem;
+    border: 1px solid rgba(15, 23, 42, 0.06);
+    box-shadow: 0 4px 14px -4px rgba(15, 23, 42, 0.05);
+    margin-bottom: 1.25rem;
+}
+
+.camps-days-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+    margin-bottom: 0.85rem;
+}
+
+.camps-days-title {
+    font-size: 0.85rem;
+    font-weight: 700;
+    color: #334155;
+    display: flex;
+    align-items: center;
+    gap: 0.45rem;
+}
+
+.camps-price-badges {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    flex-wrap: wrap;
+}
+
+.camps-meta-pill {
+    font-size: 0.76rem;
+    font-weight: 700;
+    padding: 0.25rem 0.65rem;
+    border-radius: 999px;
+    background: #f1f5f9;
+    color: #475569;
+}
+
+.camps-days-grid {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.55rem;
+}
+
+.camps-day-chip {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 0.15rem;
+    padding: 0.55rem 0.9rem;
+    border-radius: 12px;
+    border: 1.5px solid #e2e8f0;
+    background: #f8fafc;
+    color: #334155;
+    cursor: pointer;
+    transition: all 0.16s ease;
+    min-width: 112px;
+}
+
+.camps-day-chip:hover {
+    border-color: #94a3b8;
+    background: #ffffff;
+}
+
+.camps-day-chip--active {
+    border-color: #1A5F7A;
+    background: #1A5F7A;
+    color: #ffffff;
+    box-shadow: 0 6px 14px -4px rgba(26, 95, 122, 0.35);
+}
+
+.camps-day-chip-date {
+    font-size: 0.84rem;
+    font-weight: 800;
+    text-transform: capitalize;
+}
+
+.camps-day-chip-count {
+    font-size: 0.74rem;
+    font-weight: 600;
+    opacity: 0.85;
+}
+
+.camps-day-chip--full:not(.camps-day-chip--active) {
+    border-color: #f59e0b;
+    background: #fffbeb;
+    color: #92400e;
+}
+
+/* ── Main Card & Toolbar ── */
+.camps-table-card {
+    background: #ffffff;
+    border-radius: 18px;
+    border: 1px solid rgba(15, 23, 42, 0.06);
+    box-shadow: 0 8px 24px -8px rgba(15, 23, 42, 0.07);
+    overflow: hidden;
+}
+
+.camps-toolbar {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 0.85rem;
+    flex-wrap: wrap;
+    padding: 1rem 1.25rem;
+    border-bottom: 1px solid #edf2f7;
+    background: #fcfdff;
+}
+
+.camps-search-box {
+    position: relative;
+    flex: 1;
+    min-width: 240px;
+    max-width: 380px;
+}
+
+.camps-search-box svg {
+    position: absolute;
+    left: 12px;
+    top: 50%;
+    transform: translateY(-50%);
+    color: #94a3b8;
+    pointer-events: none;
+}
+
+.camps-search-box input {
+    width: 100%;
+    padding: 0.58rem 0.85rem 0.58rem 2.3rem;
+    border-radius: 10px;
+    border: 1px solid #dbe4ee;
+    font-size: 0.88rem;
+    background: #ffffff;
+    color: #1e293b;
+    outline: none;
+    box-sizing: border-box;
+    transition: border-color 0.16s;
+}
+
+.camps-search-box input:focus {
+    border-color: #1A5F7A;
+}
+
+.camps-toolbar-right {
+    display: flex;
+    align-items: center;
+    gap: 0.65rem;
+    flex-wrap: wrap;
+}
+
+.camps-filter-pills {
+    display: inline-flex;
+    background: #f1f5f9;
+    padding: 0.22rem;
+    border-radius: 10px;
+    gap: 0.18rem;
+}
+
+.camps-filter-pill {
+    border: none;
+    background: transparent;
+    padding: 0.42rem 0.78rem;
+    border-radius: 8px;
+    font-size: 0.8rem;
+    font-weight: 700;
+    color: #64748b;
+    cursor: pointer;
+    transition: all 0.15s;
+}
+
+.camps-filter-pill--active {
+    background: #ffffff;
+    color: #1A5F7A;
+    box-shadow: 0 2px 6px rgba(15, 23, 42, 0.08);
+}
+
+/* ── Table ── */
+.camps-table-wrap {
+    overflow-x: auto;
+}
+
+.camps-table {
+    width: 100%;
+    border-collapse: collapse;
+    min-width: 900px;
+}
+
+.camps-table th {
+    text-align: left;
+    padding: 0.82rem 1rem;
+    font-size: 0.74rem;
+    font-weight: 800;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: #64748b;
+    background: #f8fafc;
+    border-bottom: 1px solid #e2e8f0;
+}
+
+.camps-table td {
+    padding: 0.9rem 1rem;
+    border-bottom: 1px solid #f1f5f9;
+    vertical-align: middle;
+    font-size: 0.88rem;
+    color: #1e293b;
+}
+
+.camps-table tbody tr:hover {
+    background: #fafcff;
+}
+
+.camps-child-cell {
+    display: flex;
+    flex-direction: column;
+    gap: 0.2rem;
+}
+
+.camps-child-name-row {
+    display: flex;
+    align-items: center;
+    gap: 0.45rem;
+    flex-wrap: wrap;
+}
+
+.camps-child-name {
+    font-weight: 700;
+    color: #0f172a;
+    font-size: 0.93rem;
+}
+
+.camps-origin-tag {
+    font-size: 0.68rem;
+    font-weight: 700;
+    padding: 0.14rem 0.48rem;
+    border-radius: 999px;
+}
+
+.camps-origin-tag--camp {
+    background: #ede9fe;
+    color: #6d28d9;
+}
+
+.camps-origin-tag--patient {
+    background: #e0f2fe;
+    color: #0369a1;
+}
+
+.camps-child-meta {
+    font-size: 0.78rem;
+    color: #64748b;
+    display: flex;
+    align-items: center;
+    gap: 0.6rem;
+    flex-wrap: wrap;
+}
+
+.camps-allergy-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.25rem;
+    font-size: 0.72rem;
+    font-weight: 700;
+    color: #b91c1c;
+    background: #fef2f2;
+    border: 1px solid #fecaca;
+    padding: 0.14rem 0.5rem;
+    border-radius: 6px;
+    margin-top: 0.15rem;
+    width: fit-content;
+}
+
+.camps-note-text {
+    font-size: 0.76rem;
+    color: #475569;
+    font-style: italic;
+    margin-top: 0.15rem;
+}
+
+.camps-mini-dates {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.32rem;
+    max-width: 260px;
+}
+
+.camps-mini-date-pill {
+    font-size: 0.73rem;
+    font-weight: 700;
+    padding: 0.2rem 0.52rem;
+    border-radius: 7px;
+    background: #f1f5f9;
+    color: #334155;
+    white-space: nowrap;
+}
+
+.camps-mini-date-pill--all {
+    background: #e0f2fe;
+    color: #0369a1;
+}
+
+.camps-money {
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
+
+.camps-money--paid {
+    color: #15803d;
+}
+
+.camps-money--pending {
+    color: #b45309;
+}
+
+.camps-money--zero {
+    color: #94a3b8;
+    font-weight: 600;
+}
+
+.camps-status-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.3rem;
+    padding: 0.28rem 0.68rem;
+    border-radius: 999px;
+    font-size: 0.76rem;
+    font-weight: 800;
+    white-space: nowrap;
+}
+
+.camps-status-badge--Pagado {
+    background: #dcfce7;
+    color: #15803d;
+}
+
+.camps-status-badge--Parcial {
+    background: #fef3c7;
+    color: #b45309;
+}
+
+.camps-status-badge--Pendiente {
+    background: #fee2e2;
+    color: #b91c1c;
+}
+
+.camps-row-actions {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 0.35rem;
+}
+
+/* ── Expanded Payments History Row ── */
+.camps-payments-row td {
+    background: #f8fafc !important;
+    padding: 0.85rem 1.25rem 1rem !important;
+    border-bottom: 1px solid #e2e8f0;
+}
+
+.camps-payments-box {
+    background: #ffffff;
+    border: 1px solid #e2e8f0;
+    border-radius: 12px;
+    padding: 0.85rem 1rem;
+}
+
+.camps-payments-box-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-bottom: 0.65rem;
+    font-size: 0.8rem;
+    font-weight: 800;
+    color: #334155;
+}
+
+.camps-payments-list {
+    display: flex;
+    flex-direction: column;
+    gap: 0.45rem;
+}
+
+.camps-payment-item {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 0.75rem;
+    flex-wrap: wrap;
+    padding: 0.55rem 0.75rem;
+    background: #f8fafc;
+    border-radius: 9px;
+    border: 1px solid #edf2f7;
+    font-size: 0.83rem;
+}
+
+.camps-payment-item-left {
+    display: flex;
+    align-items: center;
+    gap: 0.65rem;
+    flex-wrap: wrap;
+}
+
+.camps-method-pill {
+    font-size: 0.74rem;
+    font-weight: 700;
+    padding: 0.18rem 0.55rem;
+    border-radius: 999px;
+    background: #e2e8f0;
+    color: #334155;
+}
+
+.camps-synced-pill {
+    font-size: 0.71rem;
+    font-weight: 700;
+    color: #047857;
+    background: #ecfdf5;
+    border: 1px solid #a7f3d0;
+    padding: 0.14rem 0.48rem;
+    border-radius: 999px;
+}
+
+/* ── Empty / Error states ── */
+.camps-empty-state {
+    padding: 3.25rem 1.5rem;
+    text-align: center;
+    color: #64748b;
+}
+
+.camps-empty-state h3 {
+    margin: 0.75rem 0 0.35rem;
+    color: #1e293b;
+    font-size: 1.05rem;
+}
+
+.camps-empty-state p {
+    margin: 0 auto 1.25rem;
+    max-width: 460px;
+    font-size: 0.88rem;
+}
+
+.camps-setup-banner {
+    background: #fffbeb;
+    border: 1px solid #fde68a;
+    border-radius: 16px;
+    padding: 1.5rem;
+    color: #92400e;
+    margin-bottom: 1.5rem;
+}
+
+.camps-setup-banner h3 {
+    margin: 0 0 0.5rem;
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+}
+
+.camps-setup-banner code {
+    background: rgba(146, 64, 14, 0.1);
+    padding: 0.15rem 0.4rem;
+    border-radius: 6px;
+    font-size: 0.84rem;
+}
+
+/* ── Modals ── */
+.camps-modal-overlay {
+    position: fixed;
+    inset: 0;
+    z-index: 12000;
+    background: rgba(15, 23, 42, 0.48);
+    backdrop-filter: blur(5px);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 1rem;
+    overflow-y: auto;
+}
+
+.camps-modal-overlay--top {
+    z-index: 15000;
+}
+
+.camps-modal {
+    background: #ffffff;
+    border-radius: 20px;
+    width: 100%;
+    max-width: 620px;
+    max-height: 92vh;
+    overflow-y: auto;
+    box-shadow: 0 25px 55px -12px rgba(15, 23, 42, 0.3);
+}
+
+.camps-modal--sm {
+    max-width: 480px;
+}
+
+.camps-modal--md {
+    max-width: 580px;
+}
+
+.camps-modal-header {
+    padding: 1.25rem 1.5rem;
+    border-bottom: 1px solid #eef2f7;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 1rem;
+    background: linear-gradient(to right, #f8fafc, #ffffff);
+    position: sticky;
+    top: 0;
+    z-index: 2;
+}
+
+.camps-modal-title-group {
+    display: flex;
+    align-items: center;
+    gap: 0.8rem;
+}
+
+.camps-modal-icon {
+    width: 40px;
+    height: 40px;
+    border-radius: 12px;
+    background: #e0f2fe;
+    color: #1A5F7A;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+}
+
+.camps-modal-header h3 {
+    margin: 0;
+    font-size: 1.08rem;
+    font-weight: 800;
+    color: #0f172a;
+}
+
+.camps-modal-header p {
+    margin: 0.15rem 0 0;
+    font-size: 0.78rem;
+    color: #64748b;
+}
+
+.camps-modal-body {
+    padding: 1.35rem 1.5rem 1.5rem;
+    display: flex;
+    flex-direction: column;
+    gap: 1rem;
+}
+
+.camps-modal-footer {
+    display: flex;
+    justify-content: flex-end;
+    gap: 0.65rem;
+    padding-top: 0.75rem;
+    border-top: 1px solid #eef2f7;
+    margin-top: 0.25rem;
+}
+
+.camps-form-section-title {
+    font-size: 0.75rem;
+    font-weight: 800;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: #1A5F7A;
+    border-bottom: 1px solid #eef2f7;
+    padding-bottom: 0.35rem;
+}
+
+.camps-form-grid-2 {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 0.85rem;
+}
+
+.camps-form-grid-3 {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 0.75rem;
+}
+
+@media (max-width: 600px) {
+    .camps-form-grid-2,
+    .camps-form-grid-3 {
+        grid-template-columns: 1fr;
+    }
+}
+
+.camps-field {
+    display: flex;
+    flex-direction: column;
+    gap: 0.35rem;
+}
+
+.camps-field label {
+    font-size: 0.76rem;
+    font-weight: 700;
+    color: #475569;
+    text-transform: uppercase;
+    letter-spacing: 0.02em;
+}
+
+.camps-field input,
+.camps-field select,
+.camps-field textarea {
+    width: 100%;
+    padding: 0.6rem 0.78rem;
+    border-radius: 10px;
+    border: 1px solid #dbe4ee;
+    background: #f8fafc;
+    font-size: 0.9rem;
+    color: #0f172a;
+    outline: none;
+    box-sizing: border-box;
+    font-family: inherit;
+    transition: all 0.16s;
+}
+
+.camps-field input:focus,
+.camps-field select:focus,
+.camps-field textarea:focus {
+    background: #ffffff;
+    border-color: #1A5F7A;
+    box-shadow: 0 0 0 3px rgba(26, 95, 122, 0.1);
+}
+
+.camps-input-with-icon {
+    position: relative;
+}
+
+.camps-input-with-icon svg {
+    position: absolute;
+    left: 11px;
+    top: 50%;
+    transform: translateY(-50%);
+    color: #94a3b8;
+    pointer-events: none;
+}
+
+.camps-input-with-icon input {
+    padding-left: 2.15rem;
+}
+
+/* ── Patient Picker inside Enrollment Modal ── */
+.camps-patient-picker {
+    position: relative;
+}
+
+.camps-patient-picker-row {
+    display: flex;
+    gap: 0.5rem;
+    align-items: stretch;
+}
+
+.camps-patient-dropdown {
+    position: absolute;
+    top: calc(100% + 4px);
+    left: 0;
+    right: 0;
+    max-height: 220px;
+    overflow-y: auto;
+    background: #ffffff;
+    border: 1px solid #cbd5e1;
+    border-radius: 12px;
+    box-shadow: 0 14px 30px -6px rgba(15, 23, 42, 0.2);
+    z-index: 30;
+}
+
+.camps-patient-option {
+    width: 100%;
+    text-align: left;
+    border: none;
+    background: #ffffff;
+    padding: 0.62rem 0.85rem;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 0.5rem;
+    cursor: pointer;
+    border-bottom: 1px solid #f1f5f9;
+    font-size: 0.86rem;
+}
+
+.camps-patient-option:hover:not(:disabled) {
+    background: #f0f9ff;
+}
+
+.camps-patient-option:disabled {
+    opacity: 0.55;
+    cursor: not-allowed;
+    background: #f8fafc;
+}
+
+.camps-selected-patient-card {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 0.75rem;
+    padding: 0.75rem 0.95rem;
+    border-radius: 12px;
+    background: #f0f9ff;
+    border: 1px solid #bae6fd;
+}
+
+/* ── Selectable Days Checkboxes ── */
+.camps-select-days-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(120px, 1fr));
+    gap: 0.5rem;
+}
+
+.camps-select-day-btn {
+    padding: 0.55rem 0.7rem;
+    border-radius: 10px;
+    border: 1.5px solid #dbe4ee;
+    background: #f8fafc;
+    color: #334155;
+    font-size: 0.83rem;
+    font-weight: 700;
+    cursor: pointer;
+    text-align: center;
+    text-transform: capitalize;
+    transition: all 0.15s;
+}
+
+.camps-select-day-btn:hover {
+    border-color: #1A5F7A;
+}
+
+.camps-select-day-btn--selected {
+    background: #1A5F7A;
+    border-color: #1A5F7A;
+    color: #ffffff;
+}
+
+/* ── Payment Methods Grid ── */
+.camps-method-grid {
+    display: grid;
+    grid-template-columns: repeat(2, 1fr);
+    gap: 0.55rem;
+}
+
+.camps-method-btn {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.45rem;
+    padding: 0.65rem 0.8rem;
+    border-radius: 11px;
+    border: 1.5px solid #dbe4ee;
+    background: #f8fafc;
+    font-size: 0.85rem;
+    font-weight: 700;
+    color: #334155;
+    cursor: pointer;
+    transition: all 0.15s;
+}
+
+.camps-method-btn--active {
+    background: #e0f2fe;
+    border-color: #1A5F7A;
+    color: #1A5F7A;
+}
+
+.camps-info-box {
+    display: flex;
+    align-items: flex-start;
+    gap: 0.6rem;
+    padding: 0.75rem 0.9rem;
+    border-radius: 11px;
+    background: #ecfdf5;
+    border: 1px solid #a7f3d0;
+    color: #065f46;
+    font-size: 0.8rem;
+    line-height: 1.4;
+}
+
+.camps-pay-summary-bar {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 0.6rem;
+    background: #f8fafc;
+    border: 1px solid #e2e8f0;
+    border-radius: 12px;
+    padding: 0.75rem;
+    text-align: center;
+}
+
+.camps-pay-summary-bar span {
+    display: block;
+    font-size: 0.72rem;
+    font-weight: 700;
+    color: #64748b;
+    text-transform: uppercase;
+}
+
+.camps-pay-summary-bar strong {
+    display: block;
+    font-size: 1.05rem;
+    margin-top: 0.15rem;
+}
+
+.camps-date-tags {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.45rem;
+}
+
+.camps-date-tag {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    padding: 0.32rem 0.62rem;
+    border-radius: 999px;
+    background: #e0f2fe;
+    color: #0369a1;
+    font-size: 0.8rem;
+    font-weight: 700;
+    text-transform: capitalize;
+}
+
+.camps-date-tag button {
+    border: none;
+    background: transparent;
+    color: #0369a1;
+    cursor: pointer;
+    display: inline-flex;
+    padding: 0;
+}
+
+.camps-initial-pay-box {
+    background: #f8fafc;
+    border: 1px solid #dbe4ee;
+    border-radius: 12px;
+    padding: 0.9rem 1rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.8rem;
+}

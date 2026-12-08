@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { format, parseISO } from 'date-fns';
 import { es } from 'date-fns/locale';
-import { X, User, Clock, AlertTriangle, FileText, DollarSign, Calendar, MessageCircle, Send } from 'lucide-react';
+import { X, User, Clock, AlertTriangle, FileText, DollarSign, Calendar, Info, Send } from 'lucide-react';
 import { type Appointment } from '../../modules/calendar/types';
 import { sendAppointmentWhatsAppReminder } from '../../modules/calendar/service';
 
@@ -182,49 +182,63 @@ const AppointmentDetailModal: React.FC<AppointmentDetailModalProps> = ({ appoint
 
                     {canSendReminder && (
                         <div className="form-group">
-                            <label className="flex items-center gap-2">
-                                <MessageCircle size={14} className="text-emerald-600" /> Recordatorio WhatsApp
-                            </label>
-                            <div
-                                className="p-3 rounded-lg border flex items-center justify-between gap-2 flex-wrap"
-                                style={{
-                                    backgroundColor: reminderSent ? '#f0fdf4' : '#f8fafc',
-                                    borderColor: reminderSent ? '#bbf7d0' : '#e2e8f0'
-                                }}
-                            >
-                                <span
-                                    className="text-xs font-bold"
-                                    style={{ color: reminderSent ? '#166534' : '#92400e' }}
-                                >
-                                    {reminderSent ? '✅ Enviado' : '⏳ Pendiente de envío'}
-                                </span>
+                            <div className={`wa-reminder-bar ${reminderSent ? 'is-sent' : ''}`} style={{ marginBottom: 0 }}>
+                                <div className="wa-reminder-left">
+                                    <div className="wa-reminder-icon" aria-hidden="true">
+                                        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+                                            <path d="M3 21l1.65-3.8a9 9 0 1 1 3.4 2.9L3 21" />
+                                            <path d="M9 10a.5.5 0 0 0 1 0V9a.5.5 0 0 0-1 0v1a5 5 0 0 0 5 5h1a.5.5 0 0 0 0-1h-1a.5.5 0 0 0 0 1" />
+                                        </svg>
+                                    </div>
+                                    <div className="wa-reminder-meta">
+                                        <span className="wa-reminder-title">Recordatorio WhatsApp</span>
+                                        <span className={`wa-status-pill ${reminderSent ? 'sent' : 'pending'}`}>
+                                            <span className="wa-status-dot" />
+                                            {reminderSent ? 'Enviado' : 'Pendiente'}
+                                        </span>
+                                        <span
+                                            className="wa-tooltip-trigger"
+                                            tabIndex={0}
+                                            aria-label={reminderSent ? 'Recordatorio ya enviado para esta cita.' : 'Saldrá en el próximo repaso automático (10:00, 14:30 o 19:30) o puedes enviarlo ahora.'}
+                                        >
+                                            <Info size={14} />
+                                            <span className="wa-tooltip-bubble">
+                                                {reminderSent
+                                                    ? 'Ya se envió el recordatorio por WhatsApp para esta cita.'
+                                                    : 'Saldrá automáticamente en el próximo repaso (10:00, 14:30 o 19:30), o puedes enviarlo ahora mismo con un clic.'}
+                                            </span>
+                                        </span>
+                                    </div>
+                                </div>
+
                                 <button
                                     type="button"
+                                    className={`wa-send-btn ${reminderSent ? 'is-resend' : ''}`}
                                     onClick={handleSendReminder}
                                     disabled={isSendingReminder}
-                                    style={{
-                                        display: 'inline-flex',
-                                        alignItems: 'center',
-                                        gap: '6px',
-                                        padding: '0.4rem 0.75rem',
-                                        borderRadius: '8px',
-                                        fontSize: '0.78rem',
-                                        fontWeight: 700,
-                                        cursor: isSendingReminder ? 'not-allowed' : 'pointer',
-                                        opacity: isSendingReminder ? 0.65 : 1,
-                                        border: reminderSent ? '1px solid #86efac' : '1px solid #16a34a',
-                                        backgroundColor: reminderSent ? '#ffffff' : '#16a34a',
-                                        color: reminderSent ? '#15803d' : '#ffffff'
-                                    }}
                                 >
-                                    <Send size={13} />
-                                    <span>{isSendingReminder ? 'Enviando...' : (reminderSent ? 'Reenviar WhatsApp' : 'Enviar ahora')}</span>
+                                    {isSendingReminder ? (
+                                        <>
+                                            <span className="wa-spinner" />
+                                            <span>Enviando...</span>
+                                        </>
+                                    ) : (
+                                        <>
+                                            <Send size={13} />
+                                            <span>{reminderSent ? 'Reenviar' : 'Enviar ahora'}</span>
+                                        </>
+                                    )}
                                 </button>
                             </div>
                             {reminderFeedback && (
                                 <p
-                                    className="text-xs mt-1.5 mb-0 font-medium"
-                                    style={{ color: reminderFeedback.type === 'success' ? '#15803d' : '#b91c1c' }}
+                                    style={{
+                                        fontSize: '0.75rem',
+                                        marginTop: '6px',
+                                        marginBottom: 0,
+                                        fontWeight: 600,
+                                        color: reminderFeedback.type === 'success' ? '#15803d' : '#b91c1c'
+                                    }}
                                 >
                                     {reminderFeedback.text}
                                 </p>

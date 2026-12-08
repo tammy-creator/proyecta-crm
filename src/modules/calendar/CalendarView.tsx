@@ -32,7 +32,7 @@ import {
     startOfDay
 } from 'date-fns';
 import { es } from 'date-fns/locale';
-import { ChevronLeft, ChevronRight, ChevronDown, ChevronUp, Plus, X, User, UserPlus, Users, Rocket, Puzzle, AlertTriangle, Clock as ClockIcon, DollarSign, Mic, Square, Info, Search, ArrowLeft, CheckCircle2, Repeat, FileText, CalendarClock, MessageCircle, Send } from 'lucide-react';
+import { ChevronLeft, ChevronRight, ChevronDown, ChevronUp, Plus, X, User, UserPlus, Users, Rocket, Puzzle, AlertTriangle, Clock as ClockIcon, DollarSign, Mic, Square, Info, Search, ArrowLeft, CheckCircle2, Repeat, FileText, CalendarClock, Send } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { getAppointments, createAppointment, createAppointmentsBatch, updateAppointment, deleteAppointment, checkAppointmentConflict, checkBatchAppointmentConflicts, subscribeToCalendarSync, sendAppointmentWhatsAppReminder } from './service';
 import { getPatients, getWaitingList } from '../patients/service';
@@ -3487,84 +3487,50 @@ const CalendarView: React.FC<CalendarViewProps> = ({ mode: initialMode, therapis
                                             )
                                         );
                                         const alreadySent = Boolean(selectedAppt.notificacionRecordatorioEnviada) && !hasUnsavedScheduleChanges;
+                                        const tooltipText = hasUnsavedScheduleChanges
+                                            ? 'Guarda primero los cambios de fecha, hora o especialista para enviar el aviso con el nuevo horario.'
+                                            : alreadySent
+                                                ? 'Ya se envió el recordatorio por WhatsApp para esta cita. Si cambias la fecha, hora o especialista, volverá a Pendiente automáticamente.'
+                                                : 'Saldrá automáticamente en el próximo repaso (10:00, 14:30 o 19:30), o puedes enviarlo ahora mismo con un clic.';
 
                                         return (
-                                            <div
-                                                className="mb-3 p-3 rounded-xl border flex items-center justify-between gap-3 flex-wrap"
-                                                style={{
-                                                    backgroundColor: alreadySent ? '#f0fdf4' : '#f8fafc',
-                                                    borderColor: alreadySent ? '#bbf7d0' : '#e2e8f0'
-                                                }}
-                                            >
-                                                <div className="flex items-start gap-2.5 min-w-0">
-                                                    <div
-                                                        className="w-8 h-8 rounded-lg flex items-center justify-center shrink-0 mt-0.5"
-                                                        style={{
-                                                            backgroundColor: alreadySent ? '#dcfce7' : '#fef3c7',
-                                                            color: alreadySent ? '#15803d' : '#b45309'
-                                                        }}
-                                                    >
-                                                        <MessageCircle size={16} />
+                                            <div className={`wa-reminder-bar ${alreadySent ? 'is-sent' : ''}`}>
+                                                <div className="wa-reminder-left">
+                                                    <div className="wa-reminder-icon" aria-hidden="true">
+                                                        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+                                                            <path d="M3 21l1.65-3.8a9 9 0 1 1 3.4 2.9L3 21" />
+                                                            <path d="M9 10a.5.5 0 0 0 1 0V9a.5.5 0 0 0-1 0v1a5 5 0 0 0 5 5h1a.5.5 0 0 0 0-1h-1a.5.5 0 0 0 0 1" />
+                                                        </svg>
                                                     </div>
-                                                    <div className="min-w-0">
-                                                        <div className="flex items-center gap-2 flex-wrap">
-                                                            <span className="text-xs font-bold text-slate-800">Recordatorio WhatsApp</span>
-                                                            <span
-                                                                className="text-[10px] font-bold px-2 py-0.5 rounded-full"
-                                                                style={{
-                                                                    backgroundColor: alreadySent ? '#dcfce7' : '#fef3c7',
-                                                                    color: alreadySent ? '#166534' : '#92400e'
-                                                                }}
-                                                            >
-                                                                {alreadySent ? 'Enviado' : 'Pendiente'}
-                                                            </span>
-                                                        </div>
-                                                        <p className="text-[11px] text-slate-500 m-0 mt-0.5">
-                                                            {hasUnsavedScheduleChanges
-                                                                ? 'Guarda los cambios primero para enviar el aviso con el nuevo horario.'
-                                                                : alreadySent
-                                                                    ? 'Ya se envió el recordatorio para esta cita.'
-                                                                    : 'Saldrá en el próximo repaso automático o puedes enviarlo ahora.'}
-                                                        </p>
+                                                    <div className="wa-reminder-meta">
+                                                        <span className="wa-reminder-title">Recordatorio WhatsApp</span>
+                                                        <span className={`wa-status-pill ${hasUnsavedScheduleChanges ? 'unsaved' : (alreadySent ? 'sent' : 'pending')}`}>
+                                                            <span className="wa-status-dot" />
+                                                            {hasUnsavedScheduleChanges ? 'Sin guardar' : (alreadySent ? 'Enviado' : 'Pendiente')}
+                                                        </span>
+                                                        <span className="wa-tooltip-trigger" tabIndex={0} aria-label={tooltipText}>
+                                                            <Info size={14} />
+                                                            <span className="wa-tooltip-bubble">{tooltipText}</span>
+                                                        </span>
                                                     </div>
                                                 </div>
 
                                                 <button
                                                     type="button"
+                                                    className={`wa-send-btn ${alreadySent ? 'is-resend' : ''}`}
                                                     onClick={handleSendSingleReminder}
                                                     disabled={isSendingReminder || isSaving || hasUnsavedScheduleChanges}
                                                     title={hasUnsavedScheduleChanges ? 'Guarda primero los cambios de la cita' : 'Enviar recordatorio por WhatsApp a la familia'}
-                                                    style={{
-                                                        display: 'inline-flex',
-                                                        alignItems: 'center',
-                                                        gap: '6px',
-                                                        padding: '0.45rem 0.85rem',
-                                                        borderRadius: '8px',
-                                                        fontSize: '0.78rem',
-                                                        fontWeight: 700,
-                                                        cursor: (isSendingReminder || isSaving || hasUnsavedScheduleChanges) ? 'not-allowed' : 'pointer',
-                                                        opacity: (isSendingReminder || isSaving || hasUnsavedScheduleChanges) ? 0.6 : 1,
-                                                        border: alreadySent ? '1px solid #86efac' : '1px solid #16a34a',
-                                                        backgroundColor: alreadySent ? '#ffffff' : '#16a34a',
-                                                        color: alreadySent ? '#15803d' : '#ffffff',
-                                                        whiteSpace: 'nowrap'
-                                                    }}
                                                 >
                                                     {isSendingReminder ? (
                                                         <>
-                                                            <span
-                                                                className="animate-spin inline-block w-3.5 h-3.5 border-2 rounded-full"
-                                                                style={{
-                                                                    borderColor: alreadySent ? '#15803d' : '#ffffff',
-                                                                    borderTopColor: 'transparent'
-                                                                }}
-                                                            />
+                                                            <span className="wa-spinner" />
                                                             <span>Enviando...</span>
                                                         </>
                                                     ) : (
                                                         <>
                                                             <Send size={13} />
-                                                            <span>{alreadySent ? 'Reenviar WhatsApp' : 'Enviar ahora'}</span>
+                                                            <span>{alreadySent ? 'Reenviar' : 'Enviar ahora'}</span>
                                                         </>
                                                     )}
                                                 </button>

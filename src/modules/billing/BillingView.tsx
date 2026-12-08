@@ -3,13 +3,16 @@ import { createPortal } from 'react-dom';
 import { getTransactions, recordPayment, updateTransaction, createTransaction, toggleReconciliation, isNonClinicalSession, batchPayAppointments, type BatchPaymentItem, computePatientBalances, addPatientCredit } from './service';
 import { type Transaction, type PaymentMethod } from './types';
 import Card from '../../components/ui/Card';
-import { DollarSign, Clock, CheckCircle, CreditCard, Wallet, Send, Download, Calendar as CalendarIcon, Edit2, X, FileText, Receipt, Filter, TrendingUp, AlertTriangle, Banknote, User, CalendarClock, Search, ChevronLeft, ChevronRight, CheckCheck, ArrowUpDown, ArrowUp, ArrowDown, RotateCcw, Landmark, FileSpreadsheet, Layers, Coins, Link as LinkIcon, ChevronDown } from 'lucide-react';
+import { DollarSign, Clock, CheckCircle, CreditCard, Wallet, Send, Download, Calendar as CalendarIcon, Edit2, X, FileText, Receipt, Filter, TrendingUp, AlertTriangle, Banknote, User, CalendarClock, Search, ChevronLeft, ChevronRight, CheckCheck, ArrowUpDown, ArrowUp, ArrowDown, RotateCcw, Landmark, FileSpreadsheet, Layers, Coins, Link as LinkIcon, ChevronDown, Tag } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import { format, parseISO, startOfDay, endOfDay, isValid, isSameMonth, parse } from 'date-fns';
 import { es } from 'date-fns/locale';
 import { getPatients } from '../patients/service';
 import { type Patient } from '../patients/types';
-import { getAppointments, getUnpaidAppointments } from '../calendar/service';
+import { hasActiveDiscount, formatDiscountBadge, formatDiscountDescription, calculateDiscountedPrice } from '../patients/discountUtils';
+import { getServices } from '../admin/service';
+import { type ClinicalService } from '../admin/types';
+import { getAppointments, getUnpaidAppointments, updateAppointment } from '../calendar/service';
 import { markAppointmentPaid, setAppointmentPaidStatus } from '../calendar/service';
 import { type Appointment } from '../calendar/types';
 import { subscribeToCalendarSync } from '../calendar/calendarSync';
@@ -38,6 +41,7 @@ const BillingView: React.FC = () => {
     const [todayAppointments, setTodayAppointments] = useState<Appointment[]>([]);
     const [historicalUnpaidAppointments, setHistoricalUnpaidAppointments] = useState<Appointment[]>([]);
     const [patients, setPatients] = useState<Patient[]>([]);
+    const [clinicalServices, setClinicalServices] = useState<ClinicalService[]>([]);
     const [loading, setLoading] = useState(true);
     const [selectedDate, setSelectedDate] = useState<string>(format(new Date(), 'yyyy-MM-dd'));
     const [statusFilter, setStatusFilter] = useState<'ALL' | 'Pendiente' | 'Pagado'>('ALL');
@@ -295,14 +299,16 @@ const BillingView: React.FC = () => {
         const tId = isTherapist ? user?.therapistId : undefined;
 
         try {
-            const [txData, pData, apptData, unpaidAppts] = await Promise.all([
+            const [txData, pData, apptData, unpaidAppts, srvData] = await Promise.all([
                 getTransactions(tName),
                 getPatients(),
                 getAppointments(startOfDay(dateObj), endOfDay(dateObj), tId),
-                getUnpaidAppointments(tId)
+                getUnpaidAppointments(tId),
+                getServices().catch(() => [] as ClinicalService[])
             ]);
             setTransactions(txData);
             setPatients(pData);
+            setClinicalServices(srvData);
             // Solo citas asistenciales reales no canceladas ni bloqueos del día seleccionado
             setTodayAppointments(apptData.filter(a => 
                 a.status !== 'Cancelada' && 
@@ -323,6 +329,55 @@ const BillingView: React.FC = () => {
             showToast("Error al cargar datos financieros", "error");
         } finally {
             setLoading(false);
+        }
+    };
+
+    const findPatientForBilling = (patientId?: string, patientName?: string): Patient | undefined => {
+        if (patientId) {
+            const byId = patients.find(p => p.id === patientId);
+            if (byId) return byId;
+        }
+        if (patientName) {
+            const norm = patientName.trim().toLowerCase();
+            return patients.find(p => `${p.firstName} ${p.lastName}`.trim().toLowerCase() === norm);
+        }
+        return undefined;
+    };
+
+    const renderDiscountBadge = (patient?: Patient) => {
+        if (!hasActiveDiscount(patient)) return null;
+        return (
+            <span
+                title={formatDiscountDescription(patient)}
+                style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '3px',
+                    padding: '1px 6px',
+                    borderRadius: '9999px',
+                    fontSize: '0.68rem',
+                    fontWeight: 700,
+                    backgroundColor: '#f5f3ff',
+                    color: '#6d28d9',
+                    border: '1px solid #ddd6fe',
+                    flexShrink: 0
+                }}
+            >
+                <Tag size={10} />
+                {formatDiscountBadge(patient)}
+            </span>
+        );
+    };
+
+    const handleApplyApptDiscountPrice = async (appt: Appointment, newPrice: number) => {
+        try {
+            await updateAppointment({ ...appt, price: newPrice });
+            setTodayAppointments(prev => prev.map(a => a.id === appt.id ? { ...a, price: newPrice } : a));
+            setHistoricalUnpaidAppointments(prev => prev.map(a => a.id === appt.id ? { ...a, price: newPrice } : a));
+            showToast(`Descuento aplicado: importe actualizado a ${newPrice.toFixed(2)}€`, 'success');
+        } catch (err) {
+            console.error('Error aplicando descuento a la cita:', err);
+            showToast('No se pudo actualizar el importe con descuento', 'error');
         }
     };
 
@@ -3015,6 +3070,20 @@ const BillingView: React.FC = () => {
                                         const pendingItems = (patientPendingMap.get(pKey) || []).filter(item => item.appointmentId !== appt.id);
                                         const hasPending = pendingItems.length > 0;
                                         const pendingTotal = pendingItems.reduce((acc, i) => acc + i.amount, 0);
+                                        const matchedPat = findPatientForBilling(appt.patientId, appt.patientName);
+                                        const matchedSrv = clinicalServices.find(s => s.id === appt.serviceId)
+                                            || clinicalServices.find(s => s.name.trim().toLowerCase() === (appt.type || '').trim().toLowerCase());
+                                        const discCalc = (hasActiveDiscount(matchedPat) && matchedSrv)
+                                            ? calculateDiscountedPrice(matchedSrv.price, matchedPat, matchedSrv.id, matchedSrv.name)
+                                            : null;
+                                        const needsDiscountFix = !!(
+                                            !isTherapist &&
+                                            discCalc &&
+                                            !discCalc.excluded &&
+                                            discCalc.discountApplied &&
+                                            appt.price != null &&
+                                            Number(appt.price) !== discCalc.finalPrice
+                                        );
 
                                         return (
                                         <tr key={`appt-${appt.id}`} className="row-pending">
@@ -3027,6 +3096,7 @@ const BillingView: React.FC = () => {
                                                         <User size={14} className="text-secondary" />
                                                     </div>
                                                     <span>{appt.patientName}</span>
+                                                    {renderDiscountBadge(matchedPat)}
                                                     {hasPending && (
                                                         <button
                                                             type="button"
@@ -3046,7 +3116,29 @@ const BillingView: React.FC = () => {
                                                 </div>
                                             </td>
                                             <td className="amount-text text-secondary" style={{ textAlign: 'right' }}>
-                                                {appt.price != null ? `${Number(appt.price).toFixed(2)}€` : '—'}
+                                                <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: '3px' }}>
+                                                    <span>{appt.price != null ? `${Number(appt.price).toFixed(2)}€` : '—'}</span>
+                                                    {needsDiscountFix && discCalc && (
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => handleApplyApptDiscountPrice(appt, discCalc.finalPrice)}
+                                                            title={`Aplicar ${formatDiscountDescription(matchedPat)}`}
+                                                            style={{
+                                                                padding: '1px 6px',
+                                                                borderRadius: '5px',
+                                                                border: '1px solid #f59e0b',
+                                                                backgroundColor: '#fffbeb',
+                                                                color: '#b45309',
+                                                                fontSize: '0.67rem',
+                                                                fontWeight: 700,
+                                                                cursor: 'pointer',
+                                                                whiteSpace: 'nowrap'
+                                                            }}
+                                                        >
+                                                            ⚠️ Aplicar {discCalc.finalPrice}€
+                                                        </button>
+                                                    )}
+                                                </div>
                                             </td>
                                             <td style={{ textAlign: 'center' }}><span className="badge badge-warning">Sin cobrar</span></td>
                                             <td>—</td>
@@ -3101,6 +3193,7 @@ const BillingView: React.FC = () => {
                                                         <User size={14} className="text-secondary" />
                                                     </div>
                                                     <span>{t.patientName}</span>
+                                                    {renderDiscountBadge(findPatientForBilling(t.patientId, t.patientName))}
                                                     {hasPending && (
                                                         <button
                                                             type="button"

@@ -32,10 +32,11 @@ import {
     startOfDay
 } from 'date-fns';
 import { es } from 'date-fns/locale';
-import { ChevronLeft, ChevronRight, ChevronDown, ChevronUp, Plus, X, User, UserPlus, Users, Rocket, Puzzle, AlertTriangle, Clock as ClockIcon, DollarSign, Mic, Square, Info, Search, ArrowLeft, CheckCircle2, Repeat, FileText, CalendarClock, Send } from 'lucide-react';
+import { ChevronLeft, ChevronRight, ChevronDown, ChevronUp, Plus, X, User, UserPlus, Users, Rocket, Puzzle, AlertTriangle, Clock as ClockIcon, DollarSign, Mic, Square, Info, Search, ArrowLeft, CheckCircle2, Repeat, FileText, CalendarClock, Send, Tag } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { getAppointments, createAppointment, createAppointmentsBatch, updateAppointment, deleteAppointment, checkAppointmentConflict, checkBatchAppointmentConflicts, subscribeToCalendarSync, sendAppointmentWhatsAppReminder } from './service';
 import { getPatients, getWaitingList } from '../patients/service';
+import { hasActiveDiscount, formatDiscountBadge, formatDiscountDescription, calculateDiscountedPrice } from '../patients/discountUtils';
 import { getTherapists } from '../therapists/service';
 import { getServices } from '../admin/service';
 // import { getCurrentStatus } from '../workforce/service'; // Unused in this file
@@ -1037,6 +1038,8 @@ const CalendarView: React.FC<CalendarViewProps> = ({ mode: initialMode, therapis
                         for (const occ of occurrences) {
                             const slotGroupId = crypto.randomUUID();
                             for (const patient of selectedGroupPatients) {
+                                const baseGroupPrice = finalAppt.price ?? 25;
+                                const discCalc = calculateDiscountedPrice(baseGroupPrice, patient, finalAppt.serviceId, finalAppt.type || 'Sesión Grupal');
                                 appointmentsToCreate.push({
                                     ...finalAppt as Omit<Appointment, 'id'>,
                                     patientId: patient.id,
@@ -1044,7 +1047,7 @@ const CalendarView: React.FC<CalendarViewProps> = ({ mode: initialMode, therapis
                                     start: formatISO(occ.start),
                                     end: formatISO(occ.end),
                                     type: finalAppt.type || 'Sesión Grupal',
-                                    price: finalAppt.price,
+                                    price: discCalc.finalPrice,
                                     isGroup: true,
                                     groupId: slotGroupId,
                                     recurrence: { 
@@ -1063,19 +1066,23 @@ const CalendarView: React.FC<CalendarViewProps> = ({ mode: initialMode, therapis
                         showToast(`📅 Serie grupal de ${appointmentsToCreate.length} citas creada con éxito para ${selectedGroupPatients.length} pacientes`, 'success');
                     } else {
                         const groupId = crypto.randomUUID();
-                        const appointmentsToCreate: Omit<Appointment, 'id'>[] = selectedGroupPatients.map(patient => ({
-                            ...finalAppt as Omit<Appointment, 'id'>,
-                            patientId: patient.id,
-                            patientName: `${patient.firstName} ${patient.lastName}`.replace(/\s+/g, ' ').trim(),
-                            type: finalAppt.type || 'Sesión Grupal',
-                            price: finalAppt.price,
-                            isGroup: true,
-                            groupId,
-                            recurrence: {
+                        const appointmentsToCreate: Omit<Appointment, 'id'>[] = selectedGroupPatients.map(patient => {
+                            const baseGroupPrice = finalAppt.price ?? 25;
+                            const discCalc = calculateDiscountedPrice(baseGroupPrice, patient, finalAppt.serviceId, finalAppt.type || 'Sesión Grupal');
+                            return {
+                                ...finalAppt as Omit<Appointment, 'id'>,
+                                patientId: patient.id,
+                                patientName: `${patient.firstName} ${patient.lastName}`.replace(/\s+/g, ' ').trim(),
+                                type: finalAppt.type || 'Sesión Grupal',
+                                price: discCalc.finalPrice,
+                                isGroup: true,
                                 groupId,
-                                isGroup: true
-                            }
-                        }));
+                                recurrence: {
+                                    groupId,
+                                    isGroup: true
+                                }
+                            };
+                        });
 
                         await createAppointmentsBatch(appointmentsToCreate);
                         showToast(`👥 Sesión grupal de ${selectedGroupPatients.length} pacientes agendada con éxito a las ${format(parseISO(finalAppt.start!), 'HH:mm')}`, 'success');
@@ -2899,16 +2906,45 @@ const CalendarView: React.FC<CalendarViewProps> = ({ mode: initialMode, therapis
                                                                             <div
                                                                                 key={p.id}
                                                                                 onClick={() => {
-                                                                                    setSelectedAppt({ ...selectedAppt, patientId: p.id, patientName: cleanName });
+                                                                                    const currentService = services.find(srv => srv.id === selectedAppt.serviceId)
+                                                                                        || services.find(srv => srv.name.trim().toLowerCase() === (selectedAppt.type || '').trim().toLowerCase());
+                                                                                    let nextPrice = selectedAppt.price;
+                                                                                    if (!selectedAppt.isPaid && currentService) {
+                                                                                        const calc = calculateDiscountedPrice(currentService.price, p, currentService.id, currentService.name);
+                                                                                        nextPrice = calc.finalPrice;
+                                                                                    }
+                                                                                    setSelectedAppt({ ...selectedAppt, patientId: p.id, patientName: cleanName, price: nextPrice });
                                                                                     setPatientSearch(cleanName);
                                                                                     setShowPatientSuggestions(false);
                                                                                 }}
-                                                                                style={{ padding: '0.5rem 0.75rem', cursor: 'pointer', fontSize: '0.85rem', borderBottom: '1px solid #f1f5f9' }}
+                                                                                style={{ padding: '0.5rem 0.75rem', cursor: 'pointer', fontSize: '0.85rem', borderBottom: '1px solid #f1f5f9', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}
                                                                                 onMouseEnter={e => e.currentTarget.style.backgroundColor = '#f8fafc'}
                                                                                 onMouseLeave={e => e.currentTarget.style.backgroundColor = 'transparent'}
                                                                             >
-                                                                                <div style={{ fontWeight: 'bold', color: '#1e293b' }}>{p.firstName} {p.lastName}</div>
-                                                                                <div style={{ fontSize: '0.75rem', color: '#64748b' }}>{p.email || 'Sin email'}</div>
+                                                                                <div>
+                                                                                    <div style={{ fontWeight: 'bold', color: '#1e293b' }}>{p.firstName} {p.lastName}</div>
+                                                                                    <div style={{ fontSize: '0.75rem', color: '#64748b' }}>{p.email || 'Sin email'}</div>
+                                                                                </div>
+                                                                                {hasActiveDiscount(p) && (
+                                                                                    <span
+                                                                                        title={formatDiscountDescription(p)}
+                                                                                        style={{
+                                                                                            display: 'inline-flex',
+                                                                                            alignItems: 'center',
+                                                                                            gap: '3px',
+                                                                                            padding: '2px 7px',
+                                                                                            borderRadius: '9999px',
+                                                                                            fontSize: '0.7rem',
+                                                                                            fontWeight: 700,
+                                                                                            backgroundColor: '#f5f3ff',
+                                                                                            color: '#6d28d9',
+                                                                                            border: '1px solid #ddd6fe',
+                                                                                            flexShrink: 0
+                                                                                        }}
+                                                                                    >
+                                                                                        <Tag size={10} /> {formatDiscountBadge(p)}
+                                                                                    </span>
+                                                                                )}
                                                                             </div>
                                                                         );
                                                                     })}
@@ -3052,11 +3088,17 @@ const CalendarView: React.FC<CalendarViewProps> = ({ mode: initialMode, therapis
                                                     value={selectedAppt.serviceId || ''}
                                                     onChange={e => {
                                                         const s = services.find(srv => srv.id === e.target.value);
+                                                        const activePatient = !isGroupSession && selectedAppt.patientId
+                                                            ? patients.find(p => p.id === selectedAppt.patientId)
+                                                            : undefined;
+                                                        const calculatedPrice = s
+                                                            ? calculateDiscountedPrice(s.price, activePatient, s.id, s.name).finalPrice
+                                                            : undefined;
                                                         setSelectedAppt({
                                                             ...selectedAppt,
                                                             serviceId: e.target.value,
                                                             type: s ? s.name : selectedAppt.type,
-                                                            price: s ? s.price : undefined
+                                                            price: calculatedPrice
                                                         });
                                                     }}
                                                     style={{ height: '38px', padding: '0 0.75rem', borderRadius: '8px', border: '1px solid #cbd5e1', width: '100%', fontSize: '0.85rem' }}
@@ -3118,6 +3160,109 @@ const CalendarView: React.FC<CalendarViewProps> = ({ mode: initialMode, therapis
                                             </div>
                                         </div>
                                     )}
+
+                                    {/* Banner informativo / corrector de Descuento del Paciente */}
+                                    {selectedAppt.status !== 'Bloqueada' && !isGroupSession && (() => {
+                                        const activePatient = selectedAppt.patientId
+                                            ? patients.find(p => p.id === selectedAppt.patientId)
+                                            : undefined;
+                                        if (!activePatient || !hasActiveDiscount(activePatient)) return null;
+                                        const matchedSrv = services.find(srv => srv.id === selectedAppt.serviceId)
+                                            || services.find(srv => srv.name.trim().toLowerCase() === (selectedAppt.type || '').trim().toLowerCase());
+                                        const basePrice = matchedSrv ? matchedSrv.price : (selectedAppt.price ?? 0);
+                                        const calc = calculateDiscountedPrice(basePrice, activePatient, matchedSrv?.id, matchedSrv?.name || selectedAppt.type);
+
+                                        if (calc.excluded) {
+                                            return (
+                                                <div style={{
+                                                    marginBottom: '0.75rem',
+                                                    padding: '0.45rem 0.7rem',
+                                                    borderRadius: '8px',
+                                                    backgroundColor: '#f8fafc',
+                                                    border: '1px solid #e2e8f0',
+                                                    fontSize: '0.76rem',
+                                                    color: '#475569',
+                                                    display: 'flex',
+                                                    alignItems: 'center',
+                                                    gap: '6px'
+                                                }}>
+                                                    <Tag size={13} color="#64748b" />
+                                                    <span>
+                                                        <strong>{formatDiscountDescription(activePatient)}</strong> · Excluido para <strong>{matchedSrv?.name || selectedAppt.type}</strong> (tarifa completa: {calc.basePrice}€).
+                                                    </span>
+                                                </div>
+                                            );
+                                        }
+
+                                        const isMismatch = matchedSrv && !selectedAppt.isPaid && Number(selectedAppt.price) !== calc.finalPrice;
+                                        return (
+                                            <div style={{
+                                                marginBottom: '0.75rem',
+                                                padding: '0.5rem 0.75rem',
+                                                borderRadius: '8px',
+                                                backgroundColor: isMismatch ? '#fffbeb' : '#f5f3ff',
+                                                border: `1px solid ${isMismatch ? '#fde68a' : '#ddd6fe'}`,
+                                                fontSize: '0.76rem',
+                                                color: isMismatch ? '#92400e' : '#5b21b6',
+                                                display: 'flex',
+                                                alignItems: 'center',
+                                                justifyContent: 'space-between',
+                                                flexWrap: 'wrap',
+                                                gap: '8px'
+                                            }}>
+                                                <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                                                    <Tag size={13} />
+                                                    {isMismatch ? (
+                                                        <>
+                                                            <strong>{formatDiscountDescription(activePatient)}</strong> · Tarifa con dto.: <strong>{calc.finalPrice}€</strong> (actual: {selectedAppt.price ?? 0}€)
+                                                        </>
+                                                    ) : (
+                                                        <>
+                                                            <strong>Descuento aplicado:</strong> {formatDiscountDescription(activePatient)}
+                                                            {matchedSrv && <> · Base {calc.basePrice}€ → <strong>{calc.finalPrice}€</strong></>}
+                                                        </>
+                                                    )}
+                                                </span>
+                                                {matchedSrv && !selectedAppt.isPaid && (
+                                                    isMismatch ? (
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => setSelectedAppt({ ...selectedAppt, price: calc.finalPrice })}
+                                                            style={{
+                                                                padding: '2px 8px',
+                                                                borderRadius: '6px',
+                                                                border: '1px solid #f59e0b',
+                                                                backgroundColor: '#fef3c7',
+                                                                color: '#92400e',
+                                                                fontWeight: 700,
+                                                                fontSize: '0.72rem',
+                                                                cursor: 'pointer'
+                                                            }}
+                                                        >
+                                                            Aplicar {calc.finalPrice}€
+                                                        </button>
+                                                    ) : (
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => setSelectedAppt({ ...selectedAppt, price: calc.basePrice })}
+                                                            style={{
+                                                                padding: '2px 8px',
+                                                                borderRadius: '6px',
+                                                                border: '1px solid #ddd6fe',
+                                                                backgroundColor: '#ffffff',
+                                                                color: '#6d28d9',
+                                                                fontWeight: 600,
+                                                                fontSize: '0.71rem',
+                                                                cursor: 'pointer'
+                                                            }}
+                                                        >
+                                                            Quitar dto. en esta cita ({calc.basePrice}€)
+                                                        </button>
+                                                    )
+                                                )}
+                                            </div>
+                                        );
+                                    })()}
 
                                     {/* Fecha de Cobro (Si la cita está cobrada) */}
                                     {(selectedAppt.status === 'Cobrada' || selectedAppt.isPaid) && (

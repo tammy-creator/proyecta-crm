@@ -1,15 +1,19 @@
 import React, { useEffect, useState, useRef, useMemo } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { getPatients, getPatientById, createPatient, updatePatient, deletePatient, deletePatientFile, uploadPatientFileContent, getPatientFileUrl } from './service';
+import { getPatients, getPatientById, createPatient, updatePatient, deletePatient, deletePatientFile, uploadPatientFileContent, getPatientFileUrl, applyPatientDiscountToPendingAppointments } from './service';
 import { supabase } from '../../lib/supabase';
 import { generateConsentSheetPDF, generateClinicalHistoryPDF } from '../../utils/consentPdfGenerator';
-import { getAppointmentsByPatient, deleteAppointmentsBatch, subscribeToCalendarSync } from '../calendar/service';
-import { type Patient, type PatientFile } from './types';
+import { getAppointmentsByPatient, deleteAppointmentsBatch, subscribeToCalendarSync, broadcastCalendarChange } from '../calendar/service';
+import { type Patient, type PatientFile, type PatientDiscountType } from './types';
+import { hasActiveDiscount, formatDiscountBadge, formatDiscountDescription, calculateDiscountedPrice, isDefaultExcludedServiceName } from './discountUtils';
 import { type Appointment } from '../calendar/types';
 import { getTherapists } from '../therapists/service';
 import { type Therapist } from '../therapists/types';
+import { getServices } from '../admin/service';
+import { type ClinicalService } from '../admin/types';
+import { useAuth } from '../../context/AuthContext';
 import Card from '../../components/ui/Card';
-import { User, Users, Phone, Mail, Search, UserPlus, X, Calendar, ClipboardList, FileText, Upload, Activity, Download, Send, ShieldCheck, ShieldAlert, Star, Trash2, Heart, ChevronDown, ChevronUp, AlertCircle, MessageSquare, Repeat, CheckCheck, Clock, Wallet, Coins, PlusCircle, ArrowDown, ArrowUp } from 'lucide-react';
+import { User, Users, Phone, Mail, Search, UserPlus, X, Calendar, ClipboardList, FileText, Upload, Activity, Download, Send, ShieldCheck, ShieldAlert, Star, Trash2, Heart, ChevronDown, ChevronUp, AlertCircle, MessageSquare, Repeat, CheckCheck, Clock, Wallet, Coins, PlusCircle, ArrowDown, ArrowUp, Tag, RefreshCw, Lock } from 'lucide-react';
 import { format, parseISO, isValid, isAfter } from 'date-fns';
 import { es } from 'date-fns/locale';
 import { useToast } from '../../hooks/useToast';
@@ -23,7 +27,13 @@ import './PatientList.css';
 
 const PatientList: React.FC = () => {
     const { showToast } = useToast();
+    const { isRole } = useAuth();
+    const isAdmin = isRole('ADMIN');
     const [patients, setPatients] = useState<Patient[]>([]);
+    const [clinicalServices, setClinicalServices] = useState<ClinicalService[]>([]);
+    const [onlyWithDiscount, setOnlyWithDiscount] = useState(false);
+    const [applyToPendingOnSave, setApplyToPendingOnSave] = useState(false);
+    const [isApplyingDiscountToAppts, setIsApplyingDiscountToAppts] = useState(false);
     const fileInputRef = useRef<HTMLInputElement>(null);
     const [loading, setLoading] = useState(true);
     const [searchTerm, setSearchTerm] = useState('');
@@ -353,6 +363,7 @@ const PatientList: React.FC = () => {
             const onlyTherapists = data.filter(t => t.specialty !== 'Administración');
             setTherapists(onlyTherapists);
         });
+        getServices().then(setClinicalServices).catch(console.error);
     }, []);
 
     // Abrir ficha automáticamente si viene ?id=... en la URL
@@ -414,6 +425,7 @@ const PatientList: React.FC = () => {
     const handleOpenModal = async (patient?: Patient) => {
         setActiveTab('general');
         setApptFilter('future');
+        setApplyToPendingOnSave(false);
         loadTransactions();
 
         if (patient) {
@@ -499,6 +511,29 @@ const PatientList: React.FC = () => {
         }
     };
 
+    const handleApplyDiscountToPendingNow = async () => {
+        if (!isAdmin || !selectedPatient?.id) return;
+        setIsApplyingDiscountToAppts(true);
+        try {
+            const saved = await updatePatient(selectedPatient as Patient);
+            setSelectedPatient(saved);
+            setPatients(prev => prev.map(p => p.id === saved.id ? saved : p));
+            const { updatedCount } = await applyPatientDiscountToPendingAppointments(saved, clinicalServices);
+            broadcastCalendarChange({ action: 'update', appointmentId: 'batch-discount' });
+            if (updatedCount > 0) {
+                showToast(`Se actualizaron ${updatedCount} cita(s) pendiente(s)/futura(s) con la nueva tarifa.`, 'success');
+            } else {
+                showToast('Todas las citas pendientes ya tenían el importe correcto.', 'info');
+            }
+            setApplyToPendingOnSave(false);
+        } catch (err: any) {
+            console.error('Error applying discount to pending appointments:', err);
+            showToast(err?.message || 'Error al actualizar las citas pendientes.', 'error');
+        } finally {
+            setIsApplyingDiscountToAppts(false);
+        }
+    };
+
     const handleSave = async (e: React.FormEvent) => {
         e.preventDefault();
         if (!selectedPatient) return;
@@ -506,10 +541,22 @@ const PatientList: React.FC = () => {
         try {
             let updatedPatient: Patient;
             const isNew = !selectedPatient.id;
-            if (selectedPatient.id) {
-                updatedPatient = await updatePatient(selectedPatient as Patient);
+            const payloadToSave: Partial<Patient> = { ...selectedPatient };
+            // Seguridad adicional en frontend: solo ADMIN puede establecer/modificar descuentos
+            if (!isAdmin && selectedPatient.id) {
+                const original = patients.find(p => p.id === selectedPatient.id);
+                if (original) {
+                    payloadToSave.discountType = original.discountType;
+                    payloadToSave.discountValue = original.discountValue;
+                    payloadToSave.discountReason = original.discountReason;
+                    payloadToSave.discountExcludedServiceIds = original.discountExcludedServiceIds;
+                }
+            }
+
+            if (payloadToSave.id) {
+                updatedPatient = await updatePatient(payloadToSave as Patient);
             } else {
-                updatedPatient = await createPatient(selectedPatient as Omit<Patient, 'id' | 'createdAt'>);
+                updatedPatient = await createPatient(payloadToSave as Omit<Patient, 'id' | 'createdAt'>);
             }
 
             // Actualizar estado local inmediatamente para evitar condiciones de carrera
@@ -523,6 +570,21 @@ const PatientList: React.FC = () => {
                 return [updatedPatient, ...prev];
             });
 
+            if (isAdmin && !isNew && applyToPendingOnSave) {
+                try {
+                    const { updatedCount } = await applyPatientDiscountToPendingAppointments(updatedPatient, clinicalServices);
+                    if (updatedCount > 0) {
+                        broadcastCalendarChange({ action: 'update', appointmentId: 'batch-discount' });
+                        showToast(`Ficha guardada y ${updatedCount} cita(s) pendiente(s) actualizadas con el descuento.`, 'success');
+                    } else {
+                        showToast('Ficha guardada correctamente.', 'success');
+                    }
+                } catch (syncErr) {
+                    console.error('Error syncing pending appointments:', syncErr);
+                    showToast('Ficha guardada, pero hubo un error al recalcular las citas pendientes.', 'error');
+                }
+            }
+
             if (isNew) {
                 setSelectedPatient(updatedPatient);
                 setActiveTab('files');
@@ -532,9 +594,9 @@ const PatientList: React.FC = () => {
             }
             // Re-vincular para asegurar que todo esté en sync (opcional pero recomendado)
             fetchData();
-        } catch (error) {
+        } catch (error: any) {
             console.error("Error saving patient:", error);
-            showToast("No se pudo guardar la ficha. Por favor, revisa la conexión.", "error");
+            showToast(error?.message || "No se pudo guardar la ficha. Por favor, revisa la conexión.", "error");
         }
     };
 
@@ -1047,10 +1109,16 @@ const PatientList: React.FC = () => {
     };
 
     const filteredPatients = patients.filter(p => {
-        const searchTarget = normalizeString(`${p.firstName} ${p.lastName} ${p.tutorName || ''}`);
+        if (onlyWithDiscount && !hasActiveDiscount(p)) return false;
+        const searchTarget = normalizeString(`${p.firstName} ${p.lastName} ${p.tutorName || ''} ${p.discountReason || ''}`);
         const normalizedSearch = normalizeString(searchTerm);
         return searchTarget.includes(normalizedSearch);
     });
+
+    const discountPatientsCount = useMemo(
+        () => patients.filter(p => hasActiveDiscount(p)).length,
+        [patients]
+    );
 
     if (loading && patients.length === 0) {
         return <div className="loading">Cargando pacientes...</div>;
@@ -1072,11 +1140,29 @@ const PatientList: React.FC = () => {
                         <Search size={18} />
                         <input
                             type="text"
-                            placeholder="Buscar por nombre o tutor..."
+                            placeholder="Buscar por nombre, tutor o descuento..."
                             value={searchTerm}
                             onChange={(e) => setSearchTerm(e.target.value)}
                         />
                     </div>
+                    {isAdmin && (
+                        <button
+                            type="button"
+                            className="calendar-btn-pill"
+                            onClick={() => setOnlyWithDiscount(prev => !prev)}
+                            title="Filtrar pacientes con descuento activo"
+                            style={{
+                                background: onlyWithDiscount ? '#7c3aed' : '#f5f3ff',
+                                color: onlyWithDiscount ? '#ffffff' : '#6d28d9',
+                                border: `1px solid ${onlyWithDiscount ? '#7c3aed' : '#ddd6fe'}`,
+                                fontWeight: 600,
+                                gap: '6px'
+                            }}
+                        >
+                            <Tag size={15} />
+                            <span>Con descuento ({discountPatientsCount})</span>
+                        </button>
+                    )}
                     <button className="calendar-btn-pill calendar-btn-primary" onClick={() => handleOpenModal()}>
                         <UserPlus size={18} />
                         <span>Nuevo Paciente</span>
@@ -1103,6 +1189,26 @@ const PatientList: React.FC = () => {
                                     <span className="patient-balance-pill" title={`Saldo a favor disponible: ${getPatientBalance(patient).balance.toFixed(2)}€`}>
                                         <Wallet size={12} />
                                         {getPatientBalance(patient).balance.toFixed(0)}€ Saldo
+                                    </span>
+                                )}
+                                {hasActiveDiscount(patient) && (
+                                    <span
+                                        title={formatDiscountDescription(patient)}
+                                        style={{
+                                            display: 'inline-flex',
+                                            alignItems: 'center',
+                                            gap: '4px',
+                                            padding: '2px 8px',
+                                            borderRadius: '9999px',
+                                            fontSize: '0.7rem',
+                                            fontWeight: 700,
+                                            backgroundColor: '#f5f3ff',
+                                            color: '#6d28d9',
+                                            border: '1px solid #ddd6fe'
+                                        }}
+                                    >
+                                        <Tag size={11} />
+                                        {formatDiscountBadge(patient)}
                                     </span>
                                 )}
                             </div>
@@ -1479,6 +1585,291 @@ const PatientList: React.FC = () => {
                                                 </div>
                                             </div>
                                         </div>
+
+                                        {/* Descuento / Tarifa Especial del Paciente (Editable solo por Admin) */}
+                                        {isAdmin ? (
+                                            <div style={{
+                                                padding: '0.85rem 1rem',
+                                                borderRadius: '10px',
+                                                backgroundColor: selectedPatient.discountType ? 'rgba(124, 58, 237, 0.05)' : '#f8fafc',
+                                                border: `1px solid ${selectedPatient.discountType ? '#c4b5fd' : '#e2e8f0'}`,
+                                                marginTop: '0.75rem'
+                                            }}>
+                                                <div className="flex items-center justify-between" style={{ flexWrap: 'wrap', gap: '0.5rem' }}>
+                                                    <div className="flex items-center gap-2">
+                                                        <div style={{
+                                                            width: '32px',
+                                                            height: '32px',
+                                                            borderRadius: '8px',
+                                                            backgroundColor: selectedPatient.discountType ? '#ede9fe' : '#f1f5f9',
+                                                            color: selectedPatient.discountType ? '#7c3aed' : '#64748b',
+                                                            display: 'flex',
+                                                            alignItems: 'center',
+                                                            justifyContent: 'center'
+                                                        }}>
+                                                            <Tag size={16} />
+                                                        </div>
+                                                        <div>
+                                                            <div className="flex items-center gap-2">
+                                                                <p style={{ fontWeight: 700, fontSize: '0.9rem', margin: 0, color: '#1e293b' }}>
+                                                                    Descuento / Tarifa Especial
+                                                                </p>
+                                                                <span style={{ fontSize: '0.68rem', color: '#6d28d9', backgroundColor: '#ede9fe', padding: '1px 7px', borderRadius: '9999px', fontWeight: 700, display: 'inline-flex', alignItems: 'center', gap: '3px' }}>
+                                                                    <Lock size={10} /> Solo Admin
+                                                                </span>
+                                                            </div>
+                                                            <p style={{ fontSize: '0.75rem', color: '#64748b', margin: 0 }}>
+                                                                Se aplicará automáticamente al crear citas en la agenda y avisará en cobros.
+                                                            </p>
+                                                        </div>
+                                                    </div>
+
+                                                    <label style={{ display: 'inline-flex', alignItems: 'center', gap: '0.45rem', fontSize: '0.85rem', fontWeight: 600, cursor: 'pointer', color: selectedPatient.discountType ? '#6d28d9' : '#475569' }}>
+                                                        <input
+                                                            type="checkbox"
+                                                            checked={!!selectedPatient.discountType}
+                                                            onChange={e => {
+                                                                if (e.target.checked) {
+                                                                    const defaultExcluded = clinicalServices
+                                                                        .filter(s => isDefaultExcludedServiceName(s.name))
+                                                                        .map(s => s.id);
+                                                                    setSelectedPatient({
+                                                                        ...selectedPatient,
+                                                                        discountType: 'percentage',
+                                                                        discountValue: selectedPatient.discountValue ?? 10,
+                                                                        discountReason: selectedPatient.discountReason || '',
+                                                                        discountExcludedServiceIds: selectedPatient.discountExcludedServiceIds?.length
+                                                                            ? selectedPatient.discountExcludedServiceIds
+                                                                            : defaultExcluded
+                                                                    });
+                                                                    if (selectedPatient.id) setApplyToPendingOnSave(true);
+                                                                } else {
+                                                                    setSelectedPatient({
+                                                                        ...selectedPatient,
+                                                                        discountType: null,
+                                                                        discountValue: null,
+                                                                        discountReason: null,
+                                                                        discountExcludedServiceIds: []
+                                                                    });
+                                                                    if (selectedPatient.id) setApplyToPendingOnSave(true);
+                                                                }
+                                                            }}
+                                                            style={{ width: '17px', height: '17px', cursor: 'pointer', accentColor: '#7c3aed' }}
+                                                        />
+                                                        {selectedPatient.discountType ? 'Descuento Activo' : 'Sin descuento'}
+                                                    </label>
+                                                </div>
+
+                                                {selectedPatient.discountType && (
+                                                    <div style={{ marginTop: '0.85rem', display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
+                                                        <div className="form-grid" style={{ gridTemplateColumns: '1.2fr 0.8fr 1.3fr', gap: '0.65rem' }}>
+                                                            <div className="form-group" style={{ marginBottom: 0 }}>
+                                                                <label style={{ fontSize: '0.75rem', fontWeight: 600, color: '#334155', marginBottom: '4px', display: 'block' }}>
+                                                                    Tipo de descuento
+                                                                </label>
+                                                                <select
+                                                                    value={selectedPatient.discountType}
+                                                                    onChange={e => {
+                                                                        setSelectedPatient({
+                                                                            ...selectedPatient,
+                                                                            discountType: e.target.value as PatientDiscountType
+                                                                        });
+                                                                        if (selectedPatient.id) setApplyToPendingOnSave(true);
+                                                                    }}
+                                                                    style={{ width: '100%', height: '36px', borderRadius: '8px', border: '1px solid #cbd5e1', padding: '0 0.6rem', fontSize: '0.83rem', backgroundColor: '#fff' }}
+                                                                >
+                                                                    <option value="percentage">Porcentaje fijo (%)</option>
+                                                                    <option value="fixed">Importe fijo de descuento (-€)</option>
+                                                                    <option value="fixed_price">Tarifa fija por sesión (€)</option>
+                                                                </select>
+                                                            </div>
+
+                                                            <div className="form-group" style={{ marginBottom: 0 }}>
+                                                                <label style={{ fontSize: '0.75rem', fontWeight: 600, color: '#334155', marginBottom: '4px', display: 'block' }}>
+                                                                    {selectedPatient.discountType === 'percentage'
+                                                                        ? 'Porcentaje (%)'
+                                                                        : selectedPatient.discountType === 'fixed'
+                                                                            ? 'Descuento (-€)'
+                                                                            : 'Precio sesión (€)'}
+                                                                </label>
+                                                                <input
+                                                                    type="number"
+                                                                    step="0.01"
+                                                                    min="0"
+                                                                    max={selectedPatient.discountType === 'percentage' ? '100' : undefined}
+                                                                    required
+                                                                    placeholder={selectedPatient.discountType === 'percentage' ? 'Ej: 10' : selectedPatient.discountType === 'fixed' ? 'Ej: 5' : 'Ej: 35'}
+                                                                    value={selectedPatient.discountValue ?? ''}
+                                                                    onChange={e => {
+                                                                        const val = e.target.value;
+                                                                        setSelectedPatient({
+                                                                            ...selectedPatient,
+                                                                            discountValue: val === '' ? null : Number(val)
+                                                                        });
+                                                                        if (selectedPatient.id) setApplyToPendingOnSave(true);
+                                                                    }}
+                                                                    style={{ width: '100%', height: '36px', borderRadius: '8px', border: '1px solid #cbd5e1', padding: '0 0.6rem', fontSize: '0.85rem', fontWeight: 700, backgroundColor: '#fff' }}
+                                                                />
+                                                            </div>
+
+                                                            <div className="form-group" style={{ marginBottom: 0 }}>
+                                                                <label style={{ fontSize: '0.75rem', fontWeight: 600, color: '#334155', marginBottom: '4px', display: 'block' }}>
+                                                                    Motivo / Etiqueta
+                                                                </label>
+                                                                <input
+                                                                    type="text"
+                                                                    placeholder="Ej: Hermanos, Familia numerosa..."
+                                                                    value={selectedPatient.discountReason || ''}
+                                                                    onChange={e => setSelectedPatient({
+                                                                        ...selectedPatient,
+                                                                        discountReason: e.target.value
+                                                                    })}
+                                                                    style={{ width: '100%', height: '36px', borderRadius: '8px', border: '1px solid #cbd5e1', padding: '0 0.65rem', fontSize: '0.83rem', backgroundColor: '#fff' }}
+                                                                />
+                                                            </div>
+                                                        </div>
+
+                                                        {/* Vista previa en vivo del cálculo */}
+                                                        {hasActiveDiscount(selectedPatient) && (
+                                                            <div style={{
+                                                                display: 'flex',
+                                                                alignItems: 'center',
+                                                                flexWrap: 'wrap',
+                                                                gap: '0.75rem',
+                                                                padding: '0.5rem 0.75rem',
+                                                                borderRadius: '8px',
+                                                                backgroundColor: '#ffffff',
+                                                                border: '1px dashed #c4b5fd',
+                                                                fontSize: '0.78rem',
+                                                                color: '#4c1d95'
+                                                            }}>
+                                                                <span style={{ fontWeight: 700 }}>Ejemplo de tarifas:</span>
+                                                                {[40, 45, 60].map(base => {
+                                                                    const res = calculateDiscountedPrice(base, selectedPatient);
+                                                                    return (
+                                                                        <span key={base} style={{ backgroundColor: '#f5f3ff', padding: '2px 8px', borderRadius: '6px', fontWeight: 600 }}>
+                                                                            {base}€ → <strong>{res.finalPrice.toFixed(res.finalPrice % 1 === 0 ? 0 : 2)}€</strong>
+                                                                        </span>
+                                                                    );
+                                                                })}
+                                                            </div>
+                                                        )}
+
+                                                        {/* Excepciones por servicio clínico */}
+                                                        {clinicalServices.length > 0 && (
+                                                            <div>
+                                                                <p style={{ fontSize: '0.75rem', fontWeight: 600, color: '#334155', margin: '0 0 6px 0' }}>
+                                                                    Excepciones (marca los servicios donde <strong>NO</strong> aplica este descuento):
+                                                                </p>
+                                                                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
+                                                                    {clinicalServices.map(srv => {
+                                                                        const excluded = (selectedPatient.discountExcludedServiceIds || []).includes(srv.id);
+                                                                        return (
+                                                                            <button
+                                                                                key={srv.id}
+                                                                                type="button"
+                                                                                onClick={() => {
+                                                                                    const prev = selectedPatient.discountExcludedServiceIds || [];
+                                                                                    const next = excluded
+                                                                                        ? prev.filter(id => id !== srv.id)
+                                                                                        : [...prev, srv.id];
+                                                                                    setSelectedPatient({
+                                                                                        ...selectedPatient,
+                                                                                        discountExcludedServiceIds: next
+                                                                                    });
+                                                                                    if (selectedPatient.id) setApplyToPendingOnSave(true);
+                                                                                }}
+                                                                                style={{
+                                                                                    padding: '4px 10px',
+                                                                                    borderRadius: '9999px',
+                                                                                    fontSize: '0.74rem',
+                                                                                    fontWeight: 600,
+                                                                                    cursor: 'pointer',
+                                                                                    border: excluded ? '1px solid #ef4444' : '1px solid #cbd5e1',
+                                                                                    backgroundColor: excluded ? '#fef2f2' : '#ffffff',
+                                                                                    color: excluded ? '#b91c1c' : '#475569',
+                                                                                    transition: 'all 0.15s ease'
+                                                                                }}
+                                                                                title={excluded ? 'Excluido del descuento (clic para incluir)' : 'Incluido en el descuento (clic para excluir)'}
+                                                                            >
+                                                                                {excluded ? '✕ ' : '✓ '}
+                                                                                {srv.name.trim()} ({srv.price}€)
+                                                                            </button>
+                                                                        );
+                                                                    })}
+                                                                </div>
+                                                                <p style={{ fontSize: '0.7rem', color: '#64748b', margin: '5px 0 0 0' }}>
+                                                                    Nota: Los cursos, talleres y campus del módulo Campus no aplican este descuento automáticamente.
+                                                                </p>
+                                                            </div>
+                                                        )}
+
+                                                        {/* Sincronización con citas pendientes/futuras */}
+                                                        {selectedPatient.id && (
+                                                            <div style={{
+                                                                display: 'flex',
+                                                                alignItems: 'center',
+                                                                justifyContent: 'space-between',
+                                                                flexWrap: 'wrap',
+                                                                gap: '0.5rem',
+                                                                paddingTop: '0.5rem',
+                                                                borderTop: '1px solid #e9d5ff'
+                                                            }}>
+                                                                <label style={{ display: 'inline-flex', alignItems: 'center', gap: '0.45rem', fontSize: '0.78rem', color: '#334155', cursor: 'pointer', fontWeight: 500 }}>
+                                                                    <input
+                                                                        type="checkbox"
+                                                                        checked={applyToPendingOnSave}
+                                                                        onChange={e => setApplyToPendingOnSave(e.target.checked)}
+                                                                        style={{ width: '15px', height: '15px', accentColor: '#7c3aed', cursor: 'pointer' }}
+                                                                    />
+                                                                    Al guardar, recalcular citas pendientes/futuras sin cobrar
+                                                                </label>
+
+                                                                <button
+                                                                    type="button"
+                                                                    onClick={handleApplyDiscountToPendingNow}
+                                                                    disabled={isApplyingDiscountToAppts}
+                                                                    style={{
+                                                                        display: 'inline-flex',
+                                                                        alignItems: 'center',
+                                                                        gap: '5px',
+                                                                        padding: '5px 10px',
+                                                                        borderRadius: '7px',
+                                                                        border: '1px solid #c4b5fd',
+                                                                        backgroundColor: '#ffffff',
+                                                                        color: '#6d28d9',
+                                                                        fontSize: '0.75rem',
+                                                                        fontWeight: 700,
+                                                                        cursor: 'pointer'
+                                                                    }}
+                                                                >
+                                                                    <RefreshCw size={13} className={isApplyingDiscountToAppts ? 'animate-spin' : ''} />
+                                                                    {isApplyingDiscountToAppts ? 'Actualizando...' : 'Aplicar ahora a citas pendientes'}
+                                                                </button>
+                                                            </div>
+                                                        )}
+                                                    </div>
+                                                )}
+                                            </div>
+                                        ) : hasActiveDiscount(selectedPatient) ? (
+                                            <div style={{
+                                                padding: '0.65rem 0.85rem',
+                                                borderRadius: '8px',
+                                                backgroundColor: 'rgba(124, 58, 237, 0.05)',
+                                                border: '1px solid #ddd6fe',
+                                                marginTop: '0.6rem',
+                                                display: 'flex',
+                                                alignItems: 'center',
+                                                gap: '0.6rem',
+                                                fontSize: '0.82rem',
+                                                color: '#5b21b6'
+                                            }}>
+                                                <Tag size={15} />
+                                                <span>
+                                                    <strong>{formatDiscountDescription(selectedPatient)}</strong> · Configurado por Administración (se aplica automáticamente en sus citas).
+                                                </span>
+                                            </div>
+                                        ) : null}
                                     </section>
 
                                     <div className="modal-footer">

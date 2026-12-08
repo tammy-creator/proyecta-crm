@@ -25,13 +25,19 @@ import {
     CalendarClock,
     AlertCircle,
     Filter,
-    Link as LinkIcon
+    Link as LinkIcon,
+    Tag
 } from 'lucide-react';
 import { getAppointments, updateAppointment, subscribeToCalendarSync } from './service';
 import { getTransactions, createTransaction, updateTransaction, isNonClinicalSession, computePatientBalances } from '../billing/service';
 import { type Transaction } from '../billing/types';
 import { type Appointment, type AppointmentStatus } from './types';
 import { classifyAppointment, type PatientLookupItem } from './appointmentClassifier';
+import { getPatients } from '../patients/service';
+import { type Patient } from '../patients/types';
+import { hasActiveDiscount, formatDiscountBadge, formatDiscountDescription, calculateDiscountedPrice } from '../patients/discountUtils';
+import { getServices } from '../admin/service';
+import { type ClinicalService } from '../admin/types';
 import { useAuth } from '../../context/AuthContext';
 import { useToast } from '../../hooks/useToast';
 import Card from '../../components/ui/Card';
@@ -46,6 +52,8 @@ const AppointmentRegistry: React.FC = () => {
     const [appointments, setAppointments] = useState<Appointment[]>([]);
     const [transactions, setTransactions] = useState<Transaction[]>([]);
     const [patientsList, setPatientsList] = useState<PatientLookupItem[]>([]);
+    const [fullPatients, setFullPatients] = useState<Patient[]>([]);
+    const [clinicalServices, setClinicalServices] = useState<ClinicalService[]>([]);
 
     // Filters
     const [viewCategory, setViewCategory] = useState<'CLINICAL' | 'POSSIBLE_PATIENT' | 'ABSENCE_NOTICE' | 'OPERATIONAL_BLOCK' | 'ALL'>('CLINICAL');
@@ -98,19 +106,22 @@ const AppointmentRegistry: React.FC = () => {
             const effectiveTherapistId = isRole('THERAPIST') ? user?.therapistId : undefined;
             const effectiveTherapistName = isRole('THERAPIST') ? user?.name : undefined;
 
-            const [data, txData, patientsRes] = await Promise.all([
+            const [data, txData, fetchedPatients, fetchedServices] = await Promise.all([
                 getAppointments(start, end, effectiveTherapistId),
                 getTransactions(effectiveTherapistName),
-                supabase.from('patients').select('id, first_name, last_name')
+                getPatients().catch(() => [] as Patient[]),
+                getServices().catch(() => [] as ClinicalService[])
             ]);
 
-            const pList: PatientLookupItem[] = (patientsRes.data || []).map(p => ({
+            const pList: PatientLookupItem[] = fetchedPatients.map(p => ({
                 id: p.id,
-                firstName: p.first_name,
-                lastName: p.last_name,
-                name: `${p.first_name || ''} ${p.last_name || ''}`.trim()
+                firstName: p.firstName,
+                lastName: p.lastName,
+                name: `${p.firstName || ''} ${p.lastName || ''}`.trim()
             }));
 
+            setFullPatients(fetchedPatients);
+            setClinicalServices(fetchedServices);
             setPatientsList(pList);
             setAppointments(data);
             setTransactions(txData);
@@ -302,13 +313,18 @@ const AppointmentRegistry: React.FC = () => {
             const end = parseISO(appt.end);
             const status: AppointmentStatus = now >= end ? 'Finalizada' : 'Programada';
 
+            const matchedPat = fullPatients.find(p => p.id === patientId);
+            const psychSrv = clinicalServices.find(s => s.name.trim().toLowerCase().includes('psicolog'));
+            const baseFormalPrice = appt.price && appt.price > 0 ? appt.price : (psychSrv?.price ?? 40);
+            const formalPrice = calculateDiscountedPrice(baseFormalPrice, matchedPat, psychSrv?.id, psychSrv?.name || 'Sesión Psicología').finalPrice;
+
             await updateAppointment({
                 ...appt,
                 patientId,
                 patientName,
                 status,
                 type: 'Sesión Psicología',
-                price: appt.price && appt.price > 0 ? appt.price : 40
+                price: formalPrice
             });
 
             setAppointments(prev => prev.map(a => a.id === appt.id ? {
@@ -317,7 +333,7 @@ const AppointmentRegistry: React.FC = () => {
                 patientName,
                 status,
                 type: 'Sesión Psicología',
-                price: a.price && a.price > 0 ? a.price : 40
+                price: formalPrice
             } : a));
 
             showToast(`Bloqueo formalizado como cita para ${patientName}`, 'success');
@@ -788,6 +804,30 @@ const AppointmentRegistry: React.FC = () => {
                                 const isOperational = classification.category === 'OPERATIONAL_BLOCK';
                                 const isAbsence = classification.category === 'ABSENCE_NOTICE';
                                 const isPossiblePatient = classification.category === 'POSSIBLE_PATIENT';
+                                const matchedPatient = fullPatients.find(p =>
+                                    (appt.patientId && p.id === appt.patientId) ||
+                                    `${p.firstName} ${p.lastName}`.trim().toLowerCase() === (appt.patientName || '').trim().toLowerCase()
+                                );
+                                const patientHasDiscount = hasActiveDiscount(matchedPatient);
+                                const matchedService = clinicalServices.find(s => s.id === appt.serviceId)
+                                    || clinicalServices.find(s => s.name.trim().toLowerCase() === (appt.type || '').trim().toLowerCase());
+                                const discountCalc = (patientHasDiscount && matchedService)
+                                    ? calculateDiscountedPrice(matchedService.price, matchedPatient, matchedService.id, matchedService.name)
+                                    : null;
+                                const displayedPrice = appt.price != null ? appt.price : (appt.type === 'Sesión Grupal' ? 25 : 40);
+                                const isPaidRow = !!(payInfo?.isPaid || appt.isPaid || appt.status === 'Cobrada');
+                                const needsDiscountFix = !!(
+                                    discountCalc &&
+                                    !discountCalc.excluded &&
+                                    discountCalc.discountApplied &&
+                                    !isPaidRow &&
+                                    !isReconciled &&
+                                    !isOperational &&
+                                    !isCancelled &&
+                                    !isAbsence &&
+                                    !isPossiblePatient &&
+                                    Number(displayedPrice) !== discountCalc.finalPrice
+                                );
 
                                 return (
                                 <tr key={appt.id} className={isCancelled ? 'row-cancelled' : (isPossiblePatient ? 'row-possible-patient' : '')}>
@@ -842,11 +882,31 @@ const AppointmentRegistry: React.FC = () => {
                                                 <span className="line-through">{appt.patientName}</span>
                                             </div>
                                         ) : (
-                                            <div className="flex items-center gap-2">
+                                            <div className="flex items-center gap-2 flex-wrap">
                                                 <div className="patient-avatar-small">
                                                     {appt.patientName?.charAt(0)}
                                                 </div>
                                                 <span className="font-bold">{appt.patientName}</span>
+                                                {patientHasDiscount && (
+                                                    <span
+                                                        title={formatDiscountDescription(matchedPatient)}
+                                                        style={{
+                                                            display: 'inline-flex',
+                                                            alignItems: 'center',
+                                                            gap: '3px',
+                                                            padding: '1px 6px',
+                                                            borderRadius: '9999px',
+                                                            fontSize: '0.68rem',
+                                                            fontWeight: 700,
+                                                            backgroundColor: '#f5f3ff',
+                                                            color: '#6d28d9',
+                                                            border: '1px solid #ddd6fe'
+                                                        }}
+                                                    >
+                                                        <Tag size={10} />
+                                                        {formatDiscountBadge(matchedPatient)}
+                                                    </span>
+                                                )}
                                             </div>
                                         )}
                                     </td>
@@ -867,15 +927,41 @@ const AppointmentRegistry: React.FC = () => {
                                             </span>
                                         ) : (
                                             isRole('ADMIN') && !isReconciled ? (
-                                                <div className="flex items-center gap-1">
-                                                    <input
-                                                        key={`amt-${appt.id}-${appt.price ?? 'def'}`}
-                                                        type="number"
-                                                        className="registry-amount-input"
-                                                        defaultValue={appt.price != null ? appt.price : (appt.type === 'Sesión Grupal' ? 25 : 40)}
-                                                        onBlur={(e) => handleAmountChange(appt, Number(e.target.value))}
-                                                    />
-                                                    <span className="text-secondary text-xs">€</span>
+                                                <div className="flex flex-col gap-1">
+                                                    <div className="flex items-center gap-1">
+                                                        <input
+                                                            key={`amt-${appt.id}-${appt.price ?? 'def'}`}
+                                                            type="number"
+                                                            className="registry-amount-input"
+                                                            defaultValue={displayedPrice}
+                                                            onBlur={(e) => handleAmountChange(appt, Number(e.target.value))}
+                                                        />
+                                                        <span className="text-secondary text-xs">€</span>
+                                                    </div>
+                                                    {needsDiscountFix && discountCalc && (
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => handleAmountChange(appt, discountCalc.finalPrice)}
+                                                            title={`Aplicar ${formatDiscountDescription(matchedPatient)} (Base ${discountCalc.basePrice}€ → ${discountCalc.finalPrice}€)`}
+                                                            style={{
+                                                                display: 'inline-flex',
+                                                                alignItems: 'center',
+                                                                gap: '3px',
+                                                                padding: '2px 6px',
+                                                                borderRadius: '5px',
+                                                                border: '1px solid #f59e0b',
+                                                                backgroundColor: '#fffbeb',
+                                                                color: '#b45309',
+                                                                fontSize: '0.67rem',
+                                                                fontWeight: 700,
+                                                                cursor: 'pointer',
+                                                                width: 'fit-content',
+                                                                whiteSpace: 'nowrap'
+                                                            }}
+                                                        >
+                                                            ⚠️ Aplicar {discountCalc.finalPrice}€
+                                                        </button>
+                                                    )}
                                                 </div>
                                             ) : (
                                                 <div

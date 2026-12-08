@@ -1,5 +1,7 @@
 export type PatientStatus = 'Activo' | 'En Pausa' | 'Alta' | 'Lista de espera';
 
+export type PatientDiscountType = 'percentage' | 'fixed' | 'fixed_price';
+
 export interface PatientFile {
     id: string;
     name: string;
@@ -51,6 +53,10 @@ export interface Patient {
     resenaClic?: boolean;
     recibirRecordatoriosWhatsapp?: boolean; // Control de recordatorios de citas por WhatsApp
     whatsappRgpdEnviado?: boolean; // Si ya se envió la cláusula inicial RGPD
+    discountType?: PatientDiscountType | null; // 'percentage' (%), 'fixed' (-€), 'fixed_price' (€/sesión)
+    discountValue?: number | null; // Valor del descuento
+    discountReason?: string | null; // Motivo (ej. Hermanos, Familia numerosa)
+    discountExcludedServiceIds?: string[]; // IDs de clinical_services donde NO aplica el descuento
     createdAt: string;
 }
 

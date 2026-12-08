@@ -1,5 +1,6 @@
 import { supabase } from '../../lib/supabase';
 import { type Patient, type PatientFile, type WaitingListEntry } from './types';
+import { calculateDiscountedPrice } from './discountUtils';
 
 // ─── Helpers de mapeo BD → App ────────────────────────────────────────────────
 const mapPatient = (row: any): Patient => {
@@ -39,6 +40,10 @@ const mapPatient = (row: any): Patient => {
         resenaClic: row.resena_clic,
         recibirRecordatoriosWhatsapp: row.recibir_recordatorios_whatsapp ?? true,
         whatsappRgpdEnviado: row.whatsapp_rgpd_enviado ?? false,
+        discountType: row.discount_type ?? null,
+        discountValue: row.discount_value !== null && row.discount_value !== undefined ? Number(row.discount_value) : null,
+        discountReason: row.discount_reason ?? null,
+        discountExcludedServiceIds: Array.isArray(row.discount_excluded_service_ids) ? row.discount_excluded_service_ids : [],
         createdAt: row.created_at?.split('T')[0] ?? '',
         tutor1: t1Row
             ? {
@@ -100,32 +105,50 @@ export const getPatientById = async (id: string): Promise<Patient | undefined> =
 
 export const createPatient = async (patient: Omit<Patient, 'id' | 'createdAt'>): Promise<Patient> => {
     console.log("[Persistence] Creating new patient...");
-    const { data: patientRow, error } = await supabase
+    const baseInsert: Record<string, any> = {
+        first_name: patient.firstName,
+        last_name: patient.lastName,
+        birth_date: patient.birthDate || '1900-01-01',
+        schooling: patient.schooling,
+        address: patient.address,
+        dni: patient.dni,
+        allergies: patient.allergies,
+        referral_source: patient.referralSource,
+        email: patient.email || patient.tutor1?.email || '',
+        phone: patient.phone || patient.tutor1?.phone || '',
+        status: patient.status,
+        notes: patient.notes,
+        consent_signature: patient.consentSignature,
+        consent_lopd: patient.consentLopd || false,
+        consent_marketing: patient.consentMarketing || false,
+        consent_date: patient.consentDate || null,
+        therapist_id: patient.therapistId || null,
+        resena_clic: patient.resenaClic || false,
+        recibir_recordatorios_whatsapp: patient.recibirRecordatoriosWhatsapp ?? true,
+        whatsapp_rgpd_enviado: patient.whatsappRgpdEnviado ?? false,
+    };
+
+    const discountFields = {
+        discount_type: patient.discountType || null,
+        discount_value: patient.discountType ? (patient.discountValue ?? null) : null,
+        discount_reason: patient.discountType ? (patient.discountReason?.trim() || null) : null,
+        discount_excluded_service_ids: patient.discountType ? (patient.discountExcludedServiceIds ?? []) : [],
+    };
+
+    let { data: patientRow, error } = await supabase
         .from('patients')
-        .insert({
-            first_name: patient.firstName,
-            last_name: patient.lastName,
-            birth_date: patient.birthDate || '1900-01-01',
-            schooling: patient.schooling,
-            address: patient.address,
-            dni: patient.dni,
-            allergies: patient.allergies,
-            referral_source: patient.referralSource,
-            email: patient.email || patient.tutor1?.email || '',
-            phone: patient.phone || patient.tutor1?.phone || '',
-            status: patient.status,
-            notes: patient.notes,
-            consent_signature: patient.consentSignature,
-            consent_lopd: patient.consentLopd || false,
-            consent_marketing: patient.consentMarketing || false,
-            consent_date: patient.consentDate || null,
-            therapist_id: patient.therapistId || null,
-            resena_clic: patient.resenaClic || false,
-            recibir_recordatorios_whatsapp: patient.recibirRecordatoriosWhatsapp ?? true,
-            whatsapp_rgpd_enviado: patient.whatsappRgpdEnviado ?? false,
-        })
+        .insert({ ...baseInsert, ...discountFields })
         .select()
         .single();
+
+    if (error && (error.code === '42703' || error.message?.includes('discount_'))) {
+        if (patient.discountType) {
+            throw new Error('Falta ejecutar la migración de columnas de descuento en Supabase.');
+        }
+        const fallback = await supabase.from('patients').insert(baseInsert).select().single();
+        patientRow = fallback.data;
+        error = fallback.error;
+    }
 
     if (error) throw error;
 
@@ -215,32 +238,49 @@ export const updatePatient = async (patient: Patient): Promise<Patient> => {
         : null;
 
     // 1. Actualizar tabla base de Paciente
-    const { error: rootError } = await supabase
+    const baseUpdate: Record<string, any> = {
+        first_name: patient.firstName,
+        last_name: patient.lastName,
+        birth_date: patient.birthDate || '1900-01-01',
+        schooling: patient.schooling,
+        address: patient.address,
+        dni: patient.dni,
+        allergies: patient.allergies,
+        referral_source: patient.referralSource,
+        email: patient.email || patient.tutor1?.email || '',
+        phone: patient.phone || patient.tutor1?.phone || '',
+        status: patient.status,
+        last_visit: patient.lastVisit,
+        notes: patient.notes,
+        consent_signature: consentSignatureStr,
+        consent_lopd: patient.consentLopd,
+        consent_marketing: patient.consentMarketing,
+        consent_date: patient.consentDate,
+        therapist_id: patient.therapistId || null,
+        resena_clic: patient.resenaClic,
+        recibir_recordatorios_whatsapp: patient.recibirRecordatoriosWhatsapp ?? true,
+        whatsapp_rgpd_enviado: patient.whatsappRgpdEnviado ?? false,
+    };
+
+    const discountUpdate = {
+        discount_type: patient.discountType || null,
+        discount_value: patient.discountType ? (patient.discountValue ?? null) : null,
+        discount_reason: patient.discountType ? (patient.discountReason?.trim() || null) : null,
+        discount_excluded_service_ids: patient.discountType ? (patient.discountExcludedServiceIds ?? []) : [],
+    };
+
+    let { error: rootError } = await supabase
         .from('patients')
-        .update({
-            first_name: patient.firstName,
-            last_name: patient.lastName,
-            birth_date: patient.birthDate || '1900-01-01',
-            schooling: patient.schooling,
-            address: patient.address,
-            dni: patient.dni,
-            allergies: patient.allergies,
-            referral_source: patient.referralSource,
-            email: patient.email || patient.tutor1?.email || '',
-            phone: patient.phone || patient.tutor1?.phone || '',
-            status: patient.status,
-            last_visit: patient.lastVisit,
-            notes: patient.notes,
-            consent_signature: consentSignatureStr,
-            consent_lopd: patient.consentLopd,
-            consent_marketing: patient.consentMarketing,
-            consent_date: patient.consentDate,
-            therapist_id: patient.therapistId || null,
-            resena_clic: patient.resenaClic,
-            recibir_recordatorios_whatsapp: patient.recibirRecordatoriosWhatsapp ?? true,
-            whatsapp_rgpd_enviado: patient.whatsappRgpdEnviado ?? false,
-        })
+        .update({ ...baseUpdate, ...discountUpdate })
         .eq('id', patient.id);
+
+    if (rootError && (rootError.code === '42703' || rootError.message?.includes('discount_'))) {
+        if (patient.discountType) {
+            throw new Error('Falta ejecutar la migración de columnas de descuento en Supabase.');
+        }
+        const fallback = await supabase.from('patients').update(baseUpdate).eq('id', patient.id);
+        rootError = fallback.error;
+    }
 
     if (rootError) {
         console.error("[Persistence] Root update failed:", rootError);
@@ -517,4 +557,69 @@ export const updateWaitingList = async (id: string, entry: Omit<WaitingListEntry
         .single();
     if (error) throw error;
     return mapWaiting(data);
+};
+
+/**
+ * Recalcula el precio de todas las citas pendientes/futuras sin cobrar de un paciente
+ * según su configuración actual de descuento (respetando servicios excluidos).
+ * También actualiza el importe de cualquier transacción en estado 'Pendiente' vinculada.
+ */
+export const applyPatientDiscountToPendingAppointments = async (
+    patient: Patient,
+    services: { id: string; name: string; price: number }[]
+): Promise<{ updatedCount: number; skippedCount: number }> => {
+    const { data: appts, error } = await supabase
+        .from('appointments')
+        .select('id, service_id, type, price, status, is_paid')
+        .eq('patient_id', patient.id)
+        .eq('is_paid', false)
+        .not('status', 'in', '("Cancelada","Bloqueada","Cobrada")');
+
+    if (error) throw error;
+    if (!appts || appts.length === 0) return { updatedCount: 0, skippedCount: 0 };
+
+    const norm = (s?: string | null) => (s || '').trim().toLowerCase();
+    let updatedCount = 0;
+    let skippedCount = 0;
+
+    for (const appt of appts) {
+        const matchedService =
+            services.find(s => s.id === appt.service_id) ||
+            services.find(s => norm(s.name) === norm(appt.type));
+
+        if (!matchedService) {
+            skippedCount++;
+            continue;
+        }
+
+        const calc = calculateDiscountedPrice(
+            matchedService.price,
+            patient,
+            matchedService.id,
+            matchedService.name
+        );
+
+        const currentPrice = appt.price !== null && appt.price !== undefined ? Number(appt.price) : null;
+        if (currentPrice === calc.finalPrice) {
+            skippedCount++;
+            continue;
+        }
+
+        const { error: updApptErr } = await supabase
+            .from('appointments')
+            .update({ price: calc.finalPrice })
+            .eq('id', appt.id);
+
+        if (!updApptErr) {
+            updatedCount++;
+            // Sincronizar también si existe una transacción en estado Pendiente vinculada a esta cita
+            await supabase
+                .from('transactions')
+                .update({ amount: calc.finalPrice })
+                .eq('appointment_id', appt.id)
+                .eq('status', 'Pendiente');
+        }
+    }
+
+    return { updatedCount, skippedCount };
 };

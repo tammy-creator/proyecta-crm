@@ -19,6 +19,7 @@ import { type Transaction } from '../modules/billing/types';
 import { getClaraCalls, formatPhoneDisplay } from '../modules/calls/service';
 import type { ClaraCall } from '../modules/calls/types';
 import { CallModal } from '../modules/calls/CallModal';
+import { AdminNotesWidget } from '../modules/notes/AdminNotesWidget';
 import './Dashboard.css';
 
 interface DashboardStats {
@@ -279,6 +280,8 @@ const Dashboard: React.FC = () => {
                     </Card>
                 ))}
             </div>
+
+            {isRole('ADMIN') && <AdminNotesWidget />}
 
             <div className="dashboard-content-grid chart-section top-row">
                 <Card

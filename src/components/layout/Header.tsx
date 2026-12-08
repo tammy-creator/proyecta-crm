@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { useAuth } from '../../context/AuthContext';
 import { getIllustrativeAvatar } from '../../modules/therapists/utils';
-import { Bell, LogOut, ChevronDown, Clock, LayoutDashboard, Calendar, Users, FileText, ShieldCheck, UserRound, PhoneCall } from 'lucide-react';
+import { Bell, LogOut, ChevronDown, Clock, LayoutDashboard, Calendar, Users, FileText, ShieldCheck, UserRound, PhoneCall, ClipboardList } from 'lucide-react';
 import './Header.css';
 import { useLocation, useNavigate } from 'react-router-dom';
 import WorkforceWidget from '../../modules/workforce/WorkforceWidget';
@@ -128,7 +128,8 @@ const Header: React.FC = () => {
 
     const getPageInfo = () => {
         const path = location.pathname;
-        if (path === '/') return { title: 'Dashboard', icon: <span className="header-icon text-secondary"><LayoutDashboard size={24} /></span> };
+        if (path === '/' || path.startsWith('/dashboard')) return { title: 'Dashboard', icon: <span className="header-icon text-secondary"><LayoutDashboard size={24} /></span> };
+        if (path.startsWith('/admin-notes')) return { title: 'Notas y Tareas', icon: <span className="header-icon text-sky-700"><ClipboardList size={24} /></span> };
         if (path.startsWith('/calendar')) return { title: 'Agenda', icon: <span className="header-icon text-primary"><Calendar size={24} /></span> };
         if (path.startsWith('/patients')) return { title: 'Pacientes', icon: <span className="header-icon text-emerald-500"><Users size={24} /></span> };
         if (path.startsWith('/waiting-list')) return { title: 'Lista de Espera', icon: <span className="header-icon text-amber-500"><Clock size={24} /></span> };

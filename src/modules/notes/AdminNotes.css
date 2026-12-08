@@ -1,0 +1,717 @@
+/* ─── Admin Notes & Tasks Module (Proyecta Aesthetic) ───────────────────────── */
+
+.admin-notes-widget-section {
+    margin-bottom: 3.5rem;
+}
+
+.admin-notes-card {
+    border-radius: 20px !important;
+    border: 1px solid rgba(26, 95, 122, 0.12);
+    box-shadow: 0 6px 24px rgba(15, 23, 42, 0.04);
+}
+
+.admin-notes-header-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+
+.admin-notes-filter-group {
+    display: inline-flex;
+    gap: 4px;
+    flex-wrap: wrap;
+}
+
+.admin-notes-pill {
+    font-size: 11px;
+    font-weight: 600;
+    padding: 5px 10px;
+    border-radius: 8px;
+    border: 1px solid #e2e8f0;
+    background-color: #ffffff;
+    color: #64748b;
+    cursor: pointer;
+    transition: all 0.15s ease;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    white-space: nowrap;
+}
+
+.admin-notes-pill:hover {
+    border-color: #cbd5e1;
+    background-color: #f8fafc;
+    color: #334155;
+}
+
+.admin-notes-pill.active {
+    border-color: #93c5fd;
+    background-color: #eff6ff;
+    color: #1d4ed8;
+    font-weight: 700;
+}
+
+.admin-notes-pill.urgent-pill {
+    border-color: #fecaca;
+    background-color: #fef2f2;
+    color: #b91c1c;
+}
+
+.admin-notes-pill.urgent-pill.active {
+    border-color: #ef4444;
+    background-color: #fee2e2;
+    color: #991b1b;
+    font-weight: 700;
+}
+
+.admin-notes-btn-primary {
+    font-size: 12px;
+    font-weight: 700;
+    padding: 6px 12px;
+    border-radius: 8px;
+    border: none;
+    background-color: #1A5F7A;
+    color: #ffffff;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    transition: all 0.15s ease;
+    white-space: nowrap;
+}
+
+.admin-notes-btn-primary:hover {
+    background-color: #144b61;
+    transform: translateY(-1px);
+    box-shadow: 0 4px 10px rgba(26, 95, 122, 0.22);
+}
+
+.admin-notes-btn-link {
+    font-size: 11px;
+    font-weight: 700;
+    padding: 6px 10px;
+    border-radius: 8px;
+    border: 1px solid #bae6fd;
+    background-color: #f0f9ff;
+    color: #0369a1;
+    text-decoration: none;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    transition: all 0.15s ease;
+    white-space: nowrap;
+}
+
+.admin-notes-btn-link:hover {
+    background-color: #e0f2fe;
+    color: #075985;
+}
+
+/* Table Container */
+.admin-notes-table-wrapper {
+    overflow-x: auto;
+    max-height: 430px;
+    overflow-y: auto;
+}
+
+.admin-notes-table-wrapper.full-height {
+    max-height: none;
+    overflow-y: visible;
+}
+
+.admin-notes-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 0.85rem;
+}
+
+.admin-notes-table th {
+    text-align: left;
+    padding: 0.75rem 0.65rem;
+    color: var(--color-text-secondary);
+    font-weight: 700;
+    border-bottom: 1px solid #e2e8f0;
+    text-transform: uppercase;
+    font-size: 0.7rem;
+    letter-spacing: 0.5px;
+    background-color: #f8fafc;
+    position: sticky;
+    top: 0;
+    z-index: 2;
+}
+
+.admin-notes-table td {
+    padding: 0.85rem 0.65rem;
+    border-bottom: 1px solid #f1f5f9;
+    color: var(--color-text-primary);
+    vertical-align: top;
+}
+
+.admin-notes-table tbody tr {
+    transition: background-color 0.15s ease;
+}
+
+.admin-notes-table tbody tr:hover {
+    background-color: #f8fafc;
+}
+
+.admin-notes-table tbody tr.is-pinned-row {
+    background-color: #fffdf5;
+}
+
+.admin-notes-table tbody tr.is-pinned-row:hover {
+    background-color: #fef9e7;
+}
+
+.admin-notes-table tbody tr.is-done-row {
+    opacity: 0.72;
+}
+
+.admin-notes-table tr:last-child td {
+    border-bottom: none;
+}
+
+/* Quick check toggle */
+.note-quick-check {
+    width: 22px;
+    height: 22px;
+    border-radius: 50%;
+    border: 2px solid #cbd5e1;
+    background-color: #ffffff;
+    color: transparent;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    transition: all 0.15s ease;
+    padding: 0;
+    margin-top: 2px;
+}
+
+.note-quick-check:hover {
+    border-color: #10b981;
+    background-color: #ecfdf5;
+    color: #10b981;
+}
+
+.note-quick-check.checked {
+    border-color: #10b981;
+    background-color: #10b981;
+    color: #ffffff;
+}
+
+.note-quick-check:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+}
+
+/* Priority / Status / Due badges */
+.note-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 2px 8px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 700;
+    border: 1px solid transparent;
+    white-space: nowrap;
+}
+
+.note-category-chip {
+    display: inline-flex;
+    align-items: center;
+    padding: 1px 7px;
+    border-radius: 6px;
+    font-size: 10.5px;
+    font-weight: 600;
+    background-color: #f1f5f9;
+    color: #475569;
+    border: 1px solid #e2e8f0;
+    white-space: nowrap;
+}
+
+.note-patient-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    padding: 1px 7px;
+    border-radius: 6px;
+    font-size: 10.5px;
+    font-weight: 600;
+    background-color: #f0f9ff;
+    color: #0369a1;
+    border: 1px solid #bae6fd;
+    white-space: nowrap;
+}
+
+.note-due-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    padding: 2px 7px;
+    border-radius: 6px;
+    font-size: 10.5px;
+    font-weight: 700;
+    white-space: nowrap;
+    margin-top: 4px;
+}
+
+.note-due-chip.overdue {
+    background-color: #fef2f2;
+    color: #b91c1c;
+    border: 1px solid #fecaca;
+}
+
+.note-due-chip.today {
+    background-color: #fffbeb;
+    color: #b45309;
+    border: 1px solid #fde68a;
+}
+
+.note-due-chip.upcoming {
+    background-color: #f8fafc;
+    color: #475569;
+    border: 1px solid #e2e8f0;
+}
+
+.note-due-chip.done {
+    background-color: #f1f5f9;
+    color: #64748b;
+    border: 1px solid #e2e8f0;
+}
+
+/* Title & description */
+.note-title-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+    margin-bottom: 3px;
+}
+
+.note-title-text {
+    font-weight: 700;
+    color: #0f172a;
+    font-size: 13.5px;
+    line-height: 1.3;
+}
+
+.note-title-text.done {
+    text-decoration: line-through;
+    color: #64748b;
+}
+
+.note-desc-text {
+    font-size: 12.5px;
+    color: #475569;
+    line-height: 1.45;
+    white-space: pre-line;
+    display: -webkit-box;
+    -webkit-line-clamp: 3;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+}
+
+.note-desc-text.expanded {
+    display: block;
+    -webkit-line-clamp: unset;
+}
+
+/* Latest report box (upgraded Vapi note style) */
+.note-report-callout {
+    margin-top: 7px;
+    font-size: 11.5px;
+    padding: 6px 9px;
+    border-radius: 8px;
+    line-height: 1.4;
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 8px;
+}
+
+.note-report-callout.tone-done {
+    color: #065f46;
+    background-color: #ecfdf5;
+    border: 1px solid #a7f3d0;
+}
+
+.note-report-callout.tone-progress {
+    color: #075985;
+    background-color: #f0f9ff;
+    border: 1px solid #bae6fd;
+}
+
+.note-report-callout.tone-blocked {
+    color: #9f1239;
+    background-color: #fff1f2;
+    border: 1px solid #fecdd3;
+}
+
+.note-report-callout.tone-pending {
+    color: #92400e;
+    background-color: #fffbeb;
+    border: 1px solid #fde68a;
+}
+
+.note-report-count {
+    font-size: 10px;
+    font-weight: 700;
+    padding: 1px 6px;
+    border-radius: 999px;
+    background-color: rgba(255, 255, 255, 0.75);
+    white-space: nowrap;
+    flex-shrink: 0;
+}
+
+/* Manage Button */
+.note-manage-btn {
+    padding: 5px 10px;
+    border-radius: 7px;
+    font-weight: 700;
+    font-size: 11.5px;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    transition: all 0.15s ease;
+    white-space: nowrap;
+}
+
+.note-manage-btn.primary {
+    border: none;
+    background-color: #1A5F7A;
+    color: #ffffff;
+}
+
+.note-manage-btn.primary:hover {
+    background-color: #144b61;
+}
+
+.note-manage-btn.secondary {
+    border: 1px solid #cbd5e1;
+    background-color: #ffffff;
+    color: #475569;
+}
+
+.note-manage-btn.secondary:hover {
+    background-color: #f8fafc;
+    border-color: #94a3b8;
+    color: #0f172a;
+}
+
+/* Empty state */
+.admin-notes-empty {
+    padding: 2rem 1rem;
+    text-align: center;
+    color: #64748b;
+    font-size: 13px;
+}
+
+/* ─── Full Board Page (AdminNotesBoard) ─────────────────────────────────────── */
+
+.notes-board-container {
+    padding: 24px;
+    max-width: 1400px;
+    margin: 0 auto;
+    animation: fadeIn 0.35s ease-out;
+}
+
+.notes-board-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    margin-bottom: 24px;
+    flex-wrap: wrap;
+    gap: 16px;
+}
+
+.notes-board-header h2 {
+    font-size: 24px;
+    font-weight: 800;
+    color: #0f172a;
+    margin: 0 0 4px 0;
+}
+
+.notes-board-header p {
+    font-size: 14px;
+    color: #64748b;
+    margin: 0;
+}
+
+.notes-kpi-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+    gap: 16px;
+    margin-bottom: 22px;
+}
+
+.notes-kpi-card {
+    background: #ffffff;
+    border-radius: 14px;
+    padding: 18px 20px;
+    border: 1px solid #e2e8f0;
+    box-shadow: 0 2px 6px rgba(15, 23, 42, 0.03);
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    cursor: pointer;
+    transition: transform 0.18s ease, box-shadow 0.18s ease, border-color 0.18s ease;
+}
+
+.notes-kpi-card:hover {
+    transform: translateY(-2px);
+    box-shadow: 0 6px 16px rgba(15, 23, 42, 0.06);
+    border-color: #cbd5e1;
+}
+
+.notes-kpi-icon {
+    width: 46px;
+    height: 46px;
+    border-radius: 12px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+}
+
+.notes-kpi-title {
+    font-size: 11.5px;
+    font-weight: 700;
+    color: #64748b;
+    text-transform: uppercase;
+    letter-spacing: 0.4px;
+    margin-bottom: 2px;
+}
+
+.notes-kpi-value {
+    font-size: 26px;
+    font-weight: 800;
+    color: #0f172a;
+    line-height: 1;
+}
+
+.notes-filter-bar {
+    background: #ffffff;
+    border-radius: 14px;
+    padding: 14px 18px;
+    border: 1px solid #e2e8f0;
+    margin-bottom: 20px;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 12px;
+    align-items: center;
+    justify-content: space-between;
+}
+
+.notes-search-box {
+    position: relative;
+    flex: 1;
+    min-width: 240px;
+}
+
+.notes-search-box input {
+    width: 100%;
+    padding: 9px 12px 9px 36px;
+    border-radius: 9px;
+    border: 1px solid #cbd5e1;
+    font-size: 13px;
+    color: #0f172a;
+    outline: none;
+    box-sizing: border-box;
+    transition: border-color 0.15s ease;
+}
+
+.notes-search-box input:focus {
+    border-color: #1A5F7A;
+}
+
+.notes-search-icon {
+    position: absolute;
+    left: 11px;
+    top: 50%;
+    transform: translateY(-50%);
+    color: #94a3b8;
+    pointer-events: none;
+}
+
+.notes-select-filter {
+    padding: 8px 12px;
+    border-radius: 9px;
+    border: 1px solid #cbd5e1;
+    font-size: 12.5px;
+    font-weight: 600;
+    color: #334155;
+    background-color: #ffffff;
+    outline: none;
+    cursor: pointer;
+}
+
+.notes-select-filter:focus {
+    border-color: #1A5F7A;
+}
+
+.notes-board-table-card {
+    background: #ffffff;
+    border-radius: 16px;
+    border: 1px solid #e2e8f0;
+    box-shadow: 0 4px 16px rgba(15, 23, 42, 0.04);
+    overflow: hidden;
+}
+
+/* ─── Modal Styling ─────────────────────────────────────────────────────────── */
+
+.note-modal-overlay {
+    position: fixed;
+    inset: 0;
+    background-color: rgba(15, 23, 42, 0.62);
+    backdrop-filter: blur(4px);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    z-index: 99999;
+    padding: 16px;
+}
+
+.note-modal-box {
+    background-color: #ffffff;
+    border-radius: 18px;
+    width: 100%;
+    max-width: 680px;
+    max-height: 92vh;
+    overflow-y: auto;
+    box-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.28);
+    display: flex;
+    flex-direction: column;
+}
+
+.note-modal-header {
+    padding: 18px 24px;
+    border-bottom: 1px solid #e2e8f0;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    background: linear-gradient(to right, #f8fafc, #f0f9ff);
+    position: sticky;
+    top: 0;
+    z-index: 5;
+}
+
+.note-modal-body {
+    padding: 20px 24px 24px;
+    display: flex;
+    flex-direction: column;
+    gap: 18px;
+}
+
+.note-field-label {
+    display: block;
+    font-size: 12px;
+    font-weight: 700;
+    color: #334155;
+    margin-bottom: 6px;
+}
+
+.note-input,
+.note-textarea,
+.note-select {
+    width: 100%;
+    padding: 10px 12px;
+    border-radius: 9px;
+    border: 1px solid #cbd5e1;
+    font-size: 13.5px;
+    color: #0f172a;
+    background-color: #ffffff;
+    outline: none;
+    box-sizing: border-box;
+    font-family: inherit;
+    transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.note-input:focus,
+.note-textarea:focus,
+.note-select:focus {
+    border-color: #1A5F7A;
+    box-shadow: 0 0 0 3px rgba(26, 95, 122, 0.1);
+}
+
+.note-textarea {
+    resize: vertical;
+    line-height: 1.5;
+}
+
+.note-priority-grid {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 8px;
+}
+
+.note-status-grid {
+    display: grid;
+    grid-template-columns: repeat(2, 1fr);
+    gap: 10px;
+}
+
+.note-option-btn {
+    padding: 9px 10px;
+    border-radius: 9px;
+    border: 2px solid #e2e8f0;
+    background-color: #ffffff;
+    color: #64748b;
+    font-size: 12.5px;
+    font-weight: 600;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    transition: all 0.15s ease;
+}
+
+.note-option-btn:hover {
+    border-color: #cbd5e1;
+    background-color: #f8fafc;
+}
+
+.note-timeline {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    max-height: 220px;
+    overflow-y: auto;
+    padding-right: 4px;
+}
+
+.note-timeline-item {
+    background-color: #f8fafc;
+    border: 1px solid #e2e8f0;
+    border-radius: 10px;
+    padding: 10px 12px;
+}
+
+.note-timeline-meta {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+    margin-bottom: 4px;
+    font-size: 11.5px;
+}
+
+@media (max-width: 640px) {
+    .note-priority-grid {
+        grid-template-columns: repeat(2, 1fr);
+    }
+
+    .note-status-grid {
+        grid-template-columns: 1fr;
+    }
+
+    .notes-board-container {
+        padding: 14px;
+    }
+}

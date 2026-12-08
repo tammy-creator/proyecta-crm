@@ -1,6 +1,6 @@
 import React from 'react';
 import { NavLink } from 'react-router-dom';
-import { LayoutDashboard, Users, UserRound, Calendar, ShieldCheck, FileText, Clock, PhoneCall, Sparkles } from 'lucide-react';
+import { LayoutDashboard, Users, UserRound, Calendar, ShieldCheck, FileText, Clock, PhoneCall, Sparkles, ClipboardList } from 'lucide-react';
 import './Sidebar.css';
 import { useAuth } from '../../context/AuthContext';
 
@@ -29,6 +29,7 @@ const Sidebar: React.FC = () => {
         {
             title: 'Administración',
             items: [
+                { path: '/admin-notes', icon: <ClipboardList size={20} />, label: 'Notas Dirección', roles: ['ADMIN'] },
                 { path: '/therapists', icon: <UserRound size={20} />, label: 'Terapeutas', roles: ['ADMIN'] },
                 { path: '/billing', icon: <FileText size={20} />, label: 'Facturación', roles: ['ADMIN', 'THERAPIST'] },
                 { path: '/camps', icon: <Sparkles size={20} />, label: 'Campus', roles: ['ADMIN'] },

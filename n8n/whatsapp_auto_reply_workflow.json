@@ -104,7 +104,7 @@
         },
         "sendBody": true,
         "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify({\n  number: $json.sender_phone,\n  options: {\n    delay: 1500,\n    presence: 'composing',\n    linkPreview: false\n  },\n  textMessage: {\n    text: $json.reply_message\n  }\n}) }}",
+        "jsonBody": "={{ JSON.stringify({\n  number: $json.sender_phone,\n  delay: 1500,\n  linkPreview: false,\n  text: $json.reply_message\n}) }}",
         "options": {}
       },
       "id": "send-evolution-autoreply",

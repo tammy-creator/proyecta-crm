@@ -1,0 +1,643 @@
+{
+  "name": "Enviar Recordatorio Individual WhatsApp (Desde CRM)",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "whatsapp-send-single-reminder",
+        "responseMode": "responseNode",
+        "options": {
+          "allowedOrigins": "*"
+        }
+      },
+      "id": "webhook-single-reminder",
+      "name": "Webhook CRM (Enviar Recordatorio)",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        80,
+        300
+      ],
+      "webhookId": "whatsapp-send-single-reminder"
+    },
+    {
+      "parameters": {
+        "values": {
+          "string": [
+            {
+              "name": "evolution_base_url",
+              "value": "https://whatsapp.centroproyecta.es"
+            },
+            {
+              "name": "evolution_instance",
+              "value": "proyecta"
+            },
+            {
+              "name": "evolution_apikey",
+              "value": "CONFIGURA_TU_API_KEY_AQUI"
+            },
+            {
+              "name": "center_contact_phone",
+              "value": "34684653227"
+            },
+            {
+              "name": "supabase_url",
+              "value": "https://rmohexwayuazhoiocrcn.supabase.co"
+            },
+            {
+              "name": "supabase_key",
+              "value": "sb_publishable_lOfzkbcOAZNDSnKOLiEgPg_1_B0yAvi"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "set-single-config",
+      "name": "Set Workflow Config",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 2,
+      "position": [
+        300,
+        300
+      ],
+      "notesInFlow": true,
+      "notes": "Recuerda configurar tu evolution_apikey real tras importar"
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $json.supabase_url + '/rest/v1/appointments' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "apikey",
+              "value": "={{ $json.supabase_key }}"
+            },
+            {
+              "name": "Authorization",
+              "value": "={{ 'Bearer ' + $json.supabase_key }}"
+            }
+          ]
+        },
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "id",
+              "value": "={{ 'eq.' + ($('Webhook CRM (Enviar Recordatorio)').first().json.body?.cita_id || $('Webhook CRM (Enviar Recordatorio)').first().json.cita_id || '') }}"
+            },
+            {
+              "name": "select",
+              "value": "id,patient_id,patient_name,therapist_name,start_time,end_time,type,status,notificacion_recordatorio_enviada,patients(id,first_name,last_name,phone,recibir_recordatorios_whatsapp,whatsapp_rgpd_enviado,patient_tutors(id,first_name,last_name,phone,order_num))"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "id": "fetch-single-appointment",
+      "name": "Fetch Appointment by ID",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        520,
+        300
+      ],
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "jsCode": "const config = $('Set Workflow Config').first().json;\nconst rows = $input.all().map(i => i.json).filter(r => r && r.id);\n\nif (rows.length === 0) {\n  return [{\n    json: {\n      can_send: false,\n      error_message: 'No se encontró la cita solicitada en la base de datos.'\n    }\n  }];\n}\n\nconst row = rows[0];\n\nif (!row.patient_id || row.status === 'Bloqueada' || row.status === 'Cancelada') {\n  return [{\n    json: {\n      can_send: false,\n      cita_id: row.id,\n      error_message: 'No se puede enviar recordatorio a citas bloqueadas, canceladas o sin paciente asociado.'\n    }\n  }];\n}\n\nfunction normalizePhone(rawPhone) {\n  if (!rawPhone) return null;\n  let clean = String(rawPhone).replace(/[^0-9]/g, '');\n  if (clean.startsWith('0034')) {\n    clean = clean.substring(2);\n  }\n  if (clean.startsWith('34') && clean.length === 11) {\n    return clean;\n  }\n  if (clean.length === 9 && ['6', '7', '8', '9'].includes(clean.charAt(0))) {\n    return '34' + clean;\n  }\n  if (clean.length >= 9 && clean.length <= 15) {\n    return clean;\n  }\n  return null;\n}\n\nconst patient = row.patients || {};\nconst tutors = (patient.patient_tutors || []).slice().sort((a, b) => (a.order_num || 99) - (b.order_num || 99));\nconst t1 = tutors.find(t => t.order_num === 1);\nconst t2 = tutors.find(t => t.order_num === 2);\n\nlet chosenPhone = normalizePhone(t1?.phone);\nlet contactLabel = t1 ? ((t1.first_name || '') + ' ' + (t1.last_name || '')).trim() : '';\nif (!chosenPhone) {\n  chosenPhone = normalizePhone(t2?.phone);\n  contactLabel = t2 ? ((t2.first_name || '') + ' ' + (t2.last_name || '')).trim() : '';\n}\nif (!chosenPhone) {\n  const anyT = tutors.find(t => normalizePhone(t.phone));\n  if (anyT) {\n    chosenPhone = normalizePhone(anyT.phone);\n    contactLabel = ((anyT.first_name || '') + ' ' + (anyT.last_name || '')).trim();\n  }\n}\nif (!chosenPhone) {\n  chosenPhone = normalizePhone(patient.phone);\n  contactLabel = 'Ficha del paciente';\n}\n\nif (!chosenPhone) {\n  return [{\n    json: {\n      can_send: false,\n      cita_id: row.id,\n      error_message: 'Este paciente no tiene ningún teléfono válido registrado en su ficha o tutores.'\n    }\n  }];\n}\n\nlet rawFirstName = (patient.first_name || (row.patient_name ? row.patient_name.split(' ')[0] : '') || 'tu peque').trim();\nrawFirstName = rawFirstName.replace(/\\(.*?\\)/g, '').trim();\nrawFirstName = rawFirstName.replace(/\\b(sensible|ansiedad|aacc|tdah|terrores|rabietas|caca|bebe|bebé|evaluación|valoración)\\b/gi, '').trim();\nconst patientFirstName = rawFirstName || 'tu peque';\n\nconst startDate = new Date(row.start_time);\nconst timeFormatted = startDate.toLocaleTimeString('es-ES', {\n  timeZone: 'Europe/Madrid',\n  hour: '2-digit',\n  minute: '2-digit',\n  hour12: false\n});\nconst dateFormattedRaw = startDate.toLocaleDateString('es-ES', {\n  timeZone: 'Europe/Madrid',\n  weekday: 'long',\n  day: 'numeric',\n  month: 'long'\n});\nconst dateFormatted = dateFormattedRaw.charAt(0).toUpperCase() + dateFormattedRaw.slice(1);\n\nconst nombreTerapeuta = row.therapist_name || 'tu especialista';\nconst tipoServicio = row.type || 'Sesión programada';\nconst rawCenterPhone = config.center_contact_phone || '34684653227';\nconst cleanCenterPhone = String(rawCenterPhone).replace(/[^0-9]/g, '');\nconst waShortLink = 'https://wa.me/' + cleanCenterPhone;\n\nconst needsRgpd = !patient.whatsapp_rgpd_enviado;\nlet rgpdText = '';\nif (needsRgpd) {\n  rgpdText += '*Centro Infantil Proyecta, S.L. - Información de Protección de Datos*\\n\\n';\n  rgpdText += 'Le informamos de que los datos personales facilitados en esta conversación serán tratados por Centro Infantil Proyecta, S.L. con la finalidad de atender sus consultas y gestionar las comunicaciones relacionadas con sus citas, incluido el envío de avisos y recordatorios.\\n\\n';\n  rgpdText += 'Asimismo, puede ejercer sus derechos enviando un email a: centroproyectagijon@gmail.com, identificándose adecuadamente.\\n\\n';\n  rgpdText += 'Para más información sobre el tratamiento de sus datos o sus derechos, puede consultar nuestra política de privacidad: https://centroproyecta.es/politica-de-privacidad';\n}\n\nlet reminderText = '¡Hola familia! 👋🌟\\n\\n';\nreminderText += 'Te escribimos desde *Centro Proyecta* para recordarte la próxima cita de *' + patientFirstName + '*:\\n\\n';\nreminderText += '📅 *Fecha:* ' + dateFormatted + '\\n';\nreminderText += '⏰ *Hora:* ' + timeFormatted + ' h\\n';\nreminderText += '👩‍⚕️ *Especialista:* ' + nombreTerapeuta + '\\n';\nreminderText += '🧩 *Servicio:* ' + tipoServicio + '\\n';\nreminderText += '📍 *Lugar:* Centro Proyecta\\n\\n';\nreminderText += 'ℹ️ _Este es un canal de notificaciones automáticas y no recibe respuestas directas._\\n\\n';\nreminderText += 'Si necesitas modificar tu cita o no puedes asistir, por favor contáctanos por WhatsApp pulsando aquí:\\n';\nreminderText += '👉 ' + waShortLink + ' (Recepción: 684 653 227)\\n\\n';\nreminderText += '¡Muchas gracias y nos vemos pronto! 😊✨';\n\nreturn [{\n  json: {\n    can_send: true,\n    cita_id: row.id,\n    patient_id: patient.id || row.patient_id,\n    patient_first_name: patientFirstName,\n    contact_label: contactLabel || 'Tutor',\n    phone: chosenPhone,\n    needs_rgpd: Boolean(needsRgpd),\n    rgpd_message: rgpdText,\n    reminder_message: reminderText\n  }\n}];"
+      },
+      "id": "prepare-single-reminder",
+      "name": "Prepare Single Reminder",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        740,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "boolean": [
+            {
+              "value1": "={{ Boolean($json.can_send) }}",
+              "value2": true
+            }
+          ]
+        }
+      },
+      "id": "if-can-send",
+      "name": "Can Send?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [
+        960,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ ok: false, error: $json.error_message || 'No se puede enviar el recordatorio.' }) }}",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "id": "respond-invalid",
+      "name": "Respond Error (Validation)",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1180,
+        460
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Set Workflow Config').first().json.evolution_base_url + '/chat/whatsappNumbers/' + $('Set Workflow Config').first().json.evolution_instance }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "apikey",
+              "value": "={{ $('Set Workflow Config').first().json.evolution_apikey }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ numbers: [$json.phone] }) }}",
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "id": "check-whatsapp-exists",
+      "name": "Check WhatsApp Active",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1180,
+        220
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "boolean": [
+            {
+              "value1": "={{ Boolean($json.exists) }}",
+              "value2": true
+            }
+          ]
+        }
+      },
+      "id": "if-has-whatsapp",
+      "name": "Has Active WhatsApp?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [
+        1400,
+        220
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ ok: false, error: 'El teléfono ' + $('Prepare Single Reminder').first().json.phone + ' no dispone de cuenta de WhatsApp activa.' }) }}",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "id": "respond-no-whatsapp",
+      "name": "Respond Error (No WhatsApp)",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1620,
+        380
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "boolean": [
+            {
+              "value1": "={{ Boolean($('Prepare Single Reminder').first().json.needs_rgpd) }}",
+              "value2": true
+            }
+          ]
+        }
+      },
+      "id": "if-single-needs-rgpd",
+      "name": "Needs Initial RGPD?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [
+        1620,
+        140
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Set Workflow Config').first().json.evolution_base_url + '/message/sendText/' + $('Set Workflow Config').first().json.evolution_instance }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "apikey",
+              "value": "={{ $('Set Workflow Config').first().json.evolution_apikey }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({\n  number: $('Prepare Single Reminder').first().json.phone,\n  delay: 800,\n  linkPreview: false,\n  text: $('Prepare Single Reminder').first().json.rgpd_message\n}) }}",
+        "options": {}
+      },
+      "id": "send-single-rgpd",
+      "name": "Send RGPD - Evolution v2",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1840,
+        40
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "method": "PATCH",
+        "url": "={{ $('Set Workflow Config').first().json.supabase_url + '/rest/v1/patients?id=eq.' + $('Prepare Single Reminder').first().json.patient_id }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "apikey",
+              "value": "={{ $('Set Workflow Config').first().json.supabase_key }}"
+            },
+            {
+              "name": "Authorization",
+              "value": "={{ 'Bearer ' + $('Set Workflow Config').first().json.supabase_key }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ whatsapp_rgpd_enviado: true }) }}",
+        "options": {}
+      },
+      "id": "mark-single-rgpd",
+      "name": "Mark RGPD Sent",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2060,
+        40
+      ]
+    },
+    {
+      "parameters": {
+        "amount": 1.5,
+        "unit": "seconds"
+      },
+      "id": "wait-single-rgpd",
+      "name": "Wait 1.5s",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        2260,
+        40
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Set Workflow Config').first().json.evolution_base_url + '/message/sendText/' + $('Set Workflow Config').first().json.evolution_instance }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "apikey",
+              "value": "={{ $('Set Workflow Config').first().json.evolution_apikey }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({\n  number: $('Prepare Single Reminder').first().json.phone,\n  delay: 1000,\n  linkPreview: false,\n  text: $('Prepare Single Reminder').first().json.reminder_message\n}) }}",
+        "options": {}
+      },
+      "id": "send-single-reminder",
+      "name": "Send Reminder - Evolution v2",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2480,
+        140
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "boolean": [
+            {
+              "value1": "={{ Boolean($json.key && $json.key.id) }}",
+              "value2": true
+            }
+          ]
+        }
+      },
+      "id": "if-single-delivered",
+      "name": "Was Delivered?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [
+        2700,
+        140
+      ]
+    },
+    {
+      "parameters": {
+        "method": "PATCH",
+        "url": "={{ $('Set Workflow Config').first().json.supabase_url + '/rest/v1/appointments?id=eq.' + $('Prepare Single Reminder').first().json.cita_id }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "apikey",
+              "value": "={{ $('Set Workflow Config').first().json.supabase_key }}"
+            },
+            {
+              "name": "Authorization",
+              "value": "={{ 'Bearer ' + $('Set Workflow Config').first().json.supabase_key }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ notificacion_recordatorio_enviada: true }) }}",
+        "options": {}
+      },
+      "id": "mark-single-appt-sent",
+      "name": "Mark Appointment Sent",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2920,
+        80
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ ok: true, phone: $('Prepare Single Reminder').first().json.phone, contact: $('Prepare Single Reminder').first().json.contact_label, message_id: $('Send Reminder - Evolution v2').first().json.key?.id || null }) }}",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "id": "respond-success",
+      "name": "Respond Success",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        3140,
+        80
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ ok: false, error: 'Evolution API no pudo entregar el mensaje de WhatsApp. Revisa el estado del servidor.' }) }}",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "id": "respond-send-error",
+      "name": "Respond Error (Send Failed)",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        2920,
+        240
+      ]
+    }
+  ],
+  "connections": {
+    "Webhook CRM (Enviar Recordatorio)": {
+      "main": [
+        [
+          {
+            "node": "Set Workflow Config",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Set Workflow Config": {
+      "main": [
+        [
+          {
+            "node": "Fetch Appointment by ID",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch Appointment by ID": {
+      "main": [
+        [
+          {
+            "node": "Prepare Single Reminder",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Single Reminder": {
+      "main": [
+        [
+          {
+            "node": "Can Send?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Can Send?": {
+      "main": [
+        [
+          {
+            "node": "Check WhatsApp Active",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond Error (Validation)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check WhatsApp Active": {
+      "main": [
+        [
+          {
+            "node": "Has Active WhatsApp?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Has Active WhatsApp?": {
+      "main": [
+        [
+          {
+            "node": "Needs Initial RGPD?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond Error (No WhatsApp)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Needs Initial RGPD?": {
+      "main": [
+        [
+          {
+            "node": "Send RGPD - Evolution v2",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Send Reminder - Evolution v2",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send RGPD - Evolution v2": {
+      "main": [
+        [
+          {
+            "node": "Mark RGPD Sent",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mark RGPD Sent": {
+      "main": [
+        [
+          {
+            "node": "Wait 1.5s",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wait 1.5s": {
+      "main": [
+        [
+          {
+            "node": "Send Reminder - Evolution v2",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send Reminder - Evolution v2": {
+      "main": [
+        [
+          {
+            "node": "Was Delivered?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Was Delivered?": {
+      "main": [
+        [
+          {
+            "node": "Mark Appointment Sent",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond Error (Send Failed)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mark Appointment Sent": {
+      "main": [
+        [
+          {
+            "node": "Respond Success",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Europe/Madrid"
+  },
+  "active": false
+}

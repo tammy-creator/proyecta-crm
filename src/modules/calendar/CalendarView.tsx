@@ -32,9 +32,9 @@ import {
     startOfDay
 } from 'date-fns';
 import { es } from 'date-fns/locale';
-import { ChevronLeft, ChevronRight, ChevronDown, ChevronUp, Plus, X, User, UserPlus, Users, Rocket, Puzzle, AlertTriangle, Clock as ClockIcon, DollarSign, Mic, Square, Info, Search, ArrowLeft, CheckCircle2, Repeat, FileText, CalendarClock } from 'lucide-react';
+import { ChevronLeft, ChevronRight, ChevronDown, ChevronUp, Plus, X, User, UserPlus, Users, Rocket, Puzzle, AlertTriangle, Clock as ClockIcon, DollarSign, Mic, Square, Info, Search, ArrowLeft, CheckCircle2, Repeat, FileText, CalendarClock, MessageCircle, Send } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
-import { getAppointments, createAppointment, createAppointmentsBatch, updateAppointment, deleteAppointment, checkAppointmentConflict, checkBatchAppointmentConflicts, subscribeToCalendarSync } from './service';
+import { getAppointments, createAppointment, createAppointmentsBatch, updateAppointment, deleteAppointment, checkAppointmentConflict, checkBatchAppointmentConflicts, subscribeToCalendarSync, sendAppointmentWhatsAppReminder } from './service';
 import { getPatients, getWaitingList } from '../patients/service';
 import { getTherapists } from '../therapists/service';
 import { getServices } from '../admin/service';
@@ -102,6 +102,7 @@ const CalendarView: React.FC<CalendarViewProps> = ({ mode: initialMode, therapis
     const [radarTimeFilter, setRadarTimeFilter] = useState<'all' | 'morning' | 'afternoon'>('all');
     const [absences, setAbsences] = useState<any[]>([]);
     const [isSaving, setIsSaving] = useState(false);
+    const [isSendingReminder, setIsSendingReminder] = useState(false);
     const isSavingRef = useRef(false);
 
     // Doctoralia Style States
@@ -663,6 +664,7 @@ const CalendarView: React.FC<CalendarViewProps> = ({ mode: initialMode, therapis
     const handleOpenModal = async (appt?: Appointment, tId?: string, date?: Date, _isOutsideSchedule?: boolean) => {
         setIsCancelling(false);
         setIsSaving(false);
+        setIsSendingReminder(false);
         setIsRecording(false);
         setIsRecordingNotes(false);
         isSavingRef.current = false;
@@ -784,6 +786,7 @@ const CalendarView: React.FC<CalendarViewProps> = ({ mode: initialMode, therapis
     const handleAddPatientToExistingGroup = (baseAppt: Partial<Appointment>) => {
         setIsCancelling(false);
         setIsSaving(false);
+        setIsSendingReminder(false);
         isSavingRef.current = false;
         setIsGroupSession(true);
         setSelectedGroupPatients([]);
@@ -1167,6 +1170,49 @@ const CalendarView: React.FC<CalendarViewProps> = ({ mode: initialMode, therapis
         } finally {
             isSavingRef.current = false;
             setIsSaving(false);
+        setIsSendingReminder(false);
+        }
+    };
+
+    const handleSendSingleReminder = async () => {
+        if (!selectedAppt?.id || isSendingReminder) return;
+
+        const savedAppt = appointments.find(a => a.id === selectedAppt.id);
+        const hasUnsavedScheduleChanges = Boolean(
+            savedAppt && (
+                savedAppt.start !== selectedAppt.start ||
+                savedAppt.end !== selectedAppt.end ||
+                savedAppt.therapistId !== selectedAppt.therapistId ||
+                savedAppt.type !== selectedAppt.type ||
+                savedAppt.status !== selectedAppt.status
+            )
+        );
+
+        if (hasUnsavedScheduleChanges) {
+            showToast('Guarda primero los cambios de fecha, hora o especialista antes de enviar el recordatorio.', 'error');
+            return;
+        }
+
+        setIsSendingReminder(true);
+        try {
+            const res = await sendAppointmentWhatsAppReminder(selectedAppt.id);
+            if (res.ok) {
+                const phoneDisplay = res.phone ? res.phone.replace(/^34/, '') : '';
+                setSelectedAppt(prev => prev ? { ...prev, notificacionRecordatorioEnviada: true } : prev);
+                setAppointments(prev => prev.map(a => a.id === selectedAppt.id ? { ...a, notificacionRecordatorioEnviada: true } : a));
+                showToast(
+                    phoneDisplay
+                        ? `✅ Recordatorio enviado por WhatsApp al ${phoneDisplay}`
+                        : '✅ Recordatorio enviado por WhatsApp correctamente',
+                    'success'
+                );
+            } else {
+                showToast(res.error || 'No se pudo enviar el recordatorio por WhatsApp.', 'error');
+            }
+        } catch (err: any) {
+            showToast(`Error al enviar recordatorio: ${err?.message || 'Error desconocido'}`, 'error');
+        } finally {
+            setIsSendingReminder(false);
         }
     };
 
@@ -3427,6 +3473,104 @@ const CalendarView: React.FC<CalendarViewProps> = ({ mode: initialMode, therapis
                                             </span>
                                         </div>
                                     )}
+
+                                    {/* SECCIÓN 6: RECORDATORIO WHATSAPP (SOLO CITAS EXISTENTES CON PACIENTE) */}
+                                    {selectedAppt.id && selectedAppt.patientId && selectedAppt.status !== 'Bloqueada' && selectedAppt.status !== 'Cancelada' && (() => {
+                                        const savedAppt = appointments.find(a => a.id === selectedAppt.id);
+                                        const hasUnsavedScheduleChanges = Boolean(
+                                            savedAppt && (
+                                                savedAppt.start !== selectedAppt.start ||
+                                                savedAppt.end !== selectedAppt.end ||
+                                                savedAppt.therapistId !== selectedAppt.therapistId ||
+                                                savedAppt.type !== selectedAppt.type ||
+                                                savedAppt.status !== selectedAppt.status
+                                            )
+                                        );
+                                        const alreadySent = Boolean(selectedAppt.notificacionRecordatorioEnviada) && !hasUnsavedScheduleChanges;
+
+                                        return (
+                                            <div
+                                                className="mb-3 p-3 rounded-xl border flex items-center justify-between gap-3 flex-wrap"
+                                                style={{
+                                                    backgroundColor: alreadySent ? '#f0fdf4' : '#f8fafc',
+                                                    borderColor: alreadySent ? '#bbf7d0' : '#e2e8f0'
+                                                }}
+                                            >
+                                                <div className="flex items-start gap-2.5 min-w-0">
+                                                    <div
+                                                        className="w-8 h-8 rounded-lg flex items-center justify-center shrink-0 mt-0.5"
+                                                        style={{
+                                                            backgroundColor: alreadySent ? '#dcfce7' : '#fef3c7',
+                                                            color: alreadySent ? '#15803d' : '#b45309'
+                                                        }}
+                                                    >
+                                                        <MessageCircle size={16} />
+                                                    </div>
+                                                    <div className="min-w-0">
+                                                        <div className="flex items-center gap-2 flex-wrap">
+                                                            <span className="text-xs font-bold text-slate-800">Recordatorio WhatsApp</span>
+                                                            <span
+                                                                className="text-[10px] font-bold px-2 py-0.5 rounded-full"
+                                                                style={{
+                                                                    backgroundColor: alreadySent ? '#dcfce7' : '#fef3c7',
+                                                                    color: alreadySent ? '#166534' : '#92400e'
+                                                                }}
+                                                            >
+                                                                {alreadySent ? 'Enviado' : 'Pendiente'}
+                                                            </span>
+                                                        </div>
+                                                        <p className="text-[11px] text-slate-500 m-0 mt-0.5">
+                                                            {hasUnsavedScheduleChanges
+                                                                ? 'Guarda los cambios primero para enviar el aviso con el nuevo horario.'
+                                                                : alreadySent
+                                                                    ? 'Ya se envió el recordatorio para esta cita.'
+                                                                    : 'Saldrá en el próximo repaso automático o puedes enviarlo ahora.'}
+                                                        </p>
+                                                    </div>
+                                                </div>
+
+                                                <button
+                                                    type="button"
+                                                    onClick={handleSendSingleReminder}
+                                                    disabled={isSendingReminder || isSaving || hasUnsavedScheduleChanges}
+                                                    title={hasUnsavedScheduleChanges ? 'Guarda primero los cambios de la cita' : 'Enviar recordatorio por WhatsApp a la familia'}
+                                                    style={{
+                                                        display: 'inline-flex',
+                                                        alignItems: 'center',
+                                                        gap: '6px',
+                                                        padding: '0.45rem 0.85rem',
+                                                        borderRadius: '8px',
+                                                        fontSize: '0.78rem',
+                                                        fontWeight: 700,
+                                                        cursor: (isSendingReminder || isSaving || hasUnsavedScheduleChanges) ? 'not-allowed' : 'pointer',
+                                                        opacity: (isSendingReminder || isSaving || hasUnsavedScheduleChanges) ? 0.6 : 1,
+                                                        border: alreadySent ? '1px solid #86efac' : '1px solid #16a34a',
+                                                        backgroundColor: alreadySent ? '#ffffff' : '#16a34a',
+                                                        color: alreadySent ? '#15803d' : '#ffffff',
+                                                        whiteSpace: 'nowrap'
+                                                    }}
+                                                >
+                                                    {isSendingReminder ? (
+                                                        <>
+                                                            <span
+                                                                className="animate-spin inline-block w-3.5 h-3.5 border-2 rounded-full"
+                                                                style={{
+                                                                    borderColor: alreadySent ? '#15803d' : '#ffffff',
+                                                                    borderTopColor: 'transparent'
+                                                                }}
+                                                            />
+                                                            <span>Enviando...</span>
+                                                        </>
+                                                    ) : (
+                                                        <>
+                                                            <Send size={13} />
+                                                            <span>{alreadySent ? 'Reenviar WhatsApp' : 'Enviar ahora'}</span>
+                                                        </>
+                                                    )}
+                                                </button>
+                                            </div>
+                                        );
+                                    })()}
 
                                 </form>
 

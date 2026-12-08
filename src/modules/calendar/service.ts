@@ -219,6 +219,31 @@ export const createAppointmentsBatch = async (appointments: Omit<Appointment, 'i
 export const updateAppointment = async (appointment: Appointment): Promise<Appointment> => {
     const isPaid = appointment.status === 'Cancelada' ? false : (appointment.isPaid ?? false);
     const paymentDate = isPaid ? (appointment.paymentDate || new Date().toISOString()) : null;
+
+    // Detectar si cambia fecha/hora, terapeuta o se reactiva a Programada -> resetear recordatorio
+    let reminderSent = appointment.notificacionRecordatorioEnviada ?? false;
+    try {
+        const { data: prev } = await supabase
+            .from('appointments')
+            .select('start_time, therapist_id, status')
+            .eq('id', appointment.id)
+            .maybeSingle();
+
+        if (prev) {
+            const prevTime = prev.start_time ? new Date(prev.start_time).getTime() : null;
+            const nextTime = appointment.start ? new Date(appointment.start).getTime() : null;
+            const timeChanged = prevTime !== nextTime;
+            const therapistChanged = prev.therapist_id !== appointment.therapistId;
+            const reactivated = prev.status !== 'Programada' && appointment.status === 'Programada';
+
+            if (timeChanged || therapistChanged || reactivated) {
+                reminderSent = false;
+            }
+        }
+    } catch (err) {
+        console.warn('Could not check previous appointment schedule for reminder reset:', err);
+    }
+
     const basePayload: any = {
         patient_id: appointment.patientId || null,
         therapist_id: appointment.therapistId,
@@ -235,7 +260,7 @@ export const updateAppointment = async (appointment: Appointment): Promise<Appoi
         cancellation_reason: appointment.cancellationReason,
         voice_note_url: appointment.voiceNoteUrl,
         recurrence: buildRecurrencePayload(appointment),
-        notificacion_recordatorio_enviada: appointment.notificacionRecordatorioEnviada ?? false,
+        notificacion_recordatorio_enviada: reminderSent,
         price: appointment.price ?? null,
     };
 
@@ -512,4 +537,67 @@ export const getPendingRegistrationAppointments = async (daysBack: number = 1): 
     return (data ?? [])
         .map(mapAppointment)
         .filter(a => !a.sessionDiary || a.sessionDiary.trim() === '');
+};
+
+export interface SendReminderResult {
+    ok: boolean;
+    phone?: string;
+    contact?: string;
+    message_id?: string | null;
+    error?: string;
+}
+
+export const sendAppointmentWhatsAppReminder = async (appointmentId: string): Promise<SendReminderResult> => {
+    const webhookUrl =
+        import.meta.env.VITE_N8N_SEND_REMINDER_WEBHOOK_URL ||
+        'https://n8n-test.centroproyecta.es/webhook/whatsapp-send-single-reminder';
+
+    try {
+        const res = await fetch(webhookUrl, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ cita_id: appointmentId })
+        });
+
+        const rawText = await res.text();
+        let data: any = null;
+        try {
+            data = rawText ? JSON.parse(rawText) : null;
+        } catch {
+            data = null;
+        }
+
+        if (!res.ok) {
+            if (res.status === 404) {
+                return {
+                    ok: false,
+                    error: 'El flujo de envío individual no está activo todavía en n8n. Importa y publica "Enviar Recordatorio Individual WhatsApp".'
+                };
+            }
+            return {
+                ok: false,
+                error: data?.error || data?.message || `Error del servidor de envíos (HTTP ${res.status}).`
+            };
+        }
+
+        if (data && typeof data.ok === 'boolean') {
+            if (data.ok) {
+                broadcastCalendarChange({
+                    action: 'update',
+                    appointmentId
+                }).catch(err => console.warn('Broadcast sync error on reminder sent:', err));
+            }
+            return data as SendReminderResult;
+        }
+
+        return {
+            ok: false,
+            error: 'Respuesta inesperada del servidor de WhatsApp.'
+        };
+    } catch (err: any) {
+        return {
+            ok: false,
+            error: err?.message ? `Error de conexión con n8n: ${err.message}` : 'No se pudo conectar con el servidor de recordatorios.'
+        };
+    }
 };

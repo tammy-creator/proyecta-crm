@@ -8,12 +8,20 @@
             {
               "field": "cronExpression",
               "expression": "0 0 10 * * 1-5"
+            },
+            {
+              "field": "cronExpression",
+              "expression": "0 30 14 * * 1-5"
+            },
+            {
+              "field": "cronExpression",
+              "expression": "0 30 19 * * 1-5"
             }
           ]
         }
       },
       "id": "schedule-trigger-10am",
-      "name": "Schedule Trigger - 10:00 AM (L-V)",
+      "name": "Schedule Trigger - 10:00, 14:30 y 19:30 (L-V)",
       "type": "n8n-nodes-base.scheduleTrigger",
       "typeVersion": 1.2,
       "position": [
@@ -21,7 +29,7 @@
         300
       ],
       "notesInFlow": true,
-      "notes": "Se ejecuta de lunes a viernes a las 10:00 AM (Europe/Madrid)"
+      "notes": "10:00 envío principal; 14:30 y 19:30 repasos de citas nuevas o reprogramadas (solo notificacion_recordatorio_enviada = false)"
     },
     {
       "parameters": {
@@ -270,7 +278,7 @@
         },
         "sendBody": true,
         "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify({\n  number: $('Loop Over Appointments').item.json.phone,\n  options: {\n    delay: 1000,\n    presence: 'composing',\n    linkPreview: false\n  },\n  textMessage: {\n    text: $('Loop Over Appointments').item.json.rgpd_message\n  }\n}) }}",
+        "jsonBody": "={{ JSON.stringify({\n  number: $('Loop Over Appointments').item.json.phone,\n  delay: 1000,\n  linkPreview: false,\n  text: $('Loop Over Appointments').item.json.rgpd_message\n}) }}",
         "options": {}
       },
       "id": "send-rgpd-evolution",
@@ -361,7 +369,7 @@
         },
         "sendBody": true,
         "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify({\n  number: $('Loop Over Appointments').item.json.phone,\n  options: {\n    delay: 1200,\n    presence: 'composing',\n    linkPreview: false\n  },\n  textMessage: {\n    text: $('Loop Over Appointments').item.json.reminder_message\n  }\n}) }}",
+        "jsonBody": "={{ JSON.stringify({\n  number: $('Loop Over Appointments').item.json.phone,\n  delay: 1200,\n  linkPreview: false,\n  text: $('Loop Over Appointments').item.json.reminder_message\n}) }}",
         "options": {}
       },
       "id": "send-whatsapp-evolution",
@@ -532,7 +540,7 @@
     }
   ],
   "connections": {
-    "Schedule Trigger - 10:00 AM (L-V)": {
+    "Schedule Trigger - 10:00, 14:30 y 19:30 (L-V)": {
       "main": [
         [
           {

@@ -282,6 +282,14 @@ export const AcademicYearView: React.FC<Props> = ({
                 </div>
             </div>
 
+            {/* Estudio de Coste por Hora de Terapia & Simulador Tarifa Enero (visible de inmediato) */}
+            {yearData.therapyCostStudy && (
+                <TherapyCostStudy
+                    study={yearData.therapyCostStudy}
+                    startYear={startYear}
+                />
+            )}
+
             {/* Gráfico Evolutivo del Curso (13 meses: Sep a Sep) */}
             <div className="card" style={{ padding: '1.5rem' }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.5rem', flexWrap: 'wrap', gap: '0.75rem' }}>
@@ -457,14 +465,6 @@ export const AcademicYearView: React.FC<Props> = ({
                     </table>
                 </div>
             </div>
-
-            {/* Estudio de Coste por Hora de Terapia & Simulador Tarifa Enero */}
-            {yearData.therapyCostStudy && (
-                <TherapyCostStudy
-                    study={yearData.therapyCostStudy}
-                    startYear={startYear}
-                />
-            )}
 
             {/* Diagnóstico Estratégico y Estacionalidad del Curso (IA) */}
             <div style={{

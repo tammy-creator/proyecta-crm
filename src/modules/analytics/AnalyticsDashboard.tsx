@@ -13,7 +13,8 @@ import {
     ChevronRight, 
     Receipt,
     Calendar,
-    GraduationCap
+    GraduationCap,
+    Calculator
 } from 'lucide-react';
 import {
     BarChart,
@@ -60,6 +61,7 @@ import BankMovementsModal from './BankMovementsModal';
 import MonthlyGlobalOverview from './MonthlyGlobalOverview';
 import AiAdvisoryPanel from './AiAdvisoryPanel';
 import AcademicYearView from './AcademicYearView';
+import TherapyCostStudy from './TherapyCostStudy';
 
 const METRIC_DETAILS: Record<string, { title: string; definition: string; analysis: (s: KPIStats, statement?: MonthlyStatementData | null) => string; icon: any }> = {
     occupancy: {
@@ -112,7 +114,7 @@ const COLORS = ['#3b82f6', '#10b981', '#f59e0b', '#ef4444', '#8b5cf6', '#06b6d4'
 
 const AnalyticsDashboard: React.FC = () => {
     const { showToast } = useToast();
-    const [viewMode, setViewMode] = useState<'MONTHLY' | 'ACADEMIC_YEAR'>('MONTHLY');
+    const [viewMode, setViewMode] = useState<'MONTHLY' | 'ACADEMIC_YEAR' | 'COST_STUDY'>('MONTHLY');
     const [stats, setStats] = useState<KPIStats | null>(null);
     const [collectionSummary, setCollectionSummary] = useState<MonthlyCollectionSummary | null>(null);
     const [aiDiagnosis, setAiDiagnosis] = useState<AiHealthDiagnosis | null>(null);
@@ -352,6 +354,26 @@ const AnalyticsDashboard: React.FC = () => {
                         >
                             <GraduationCap size={15} /> Evolución / Curso ({academicStartYear} - {academicStartYear + 1})
                         </button>
+                        <button
+                            onClick={() => setViewMode('COST_STUDY')}
+                            style={{
+                                display: 'flex',
+                                alignItems: 'center',
+                                gap: 6,
+                                padding: '6px 14px',
+                                borderRadius: 11,
+                                border: 'none',
+                                background: viewMode === 'COST_STUDY' ? '#4f46e5' : 'transparent',
+                                color: viewMode === 'COST_STUDY' ? '#fff' : '#4f46e5',
+                                fontWeight: 800,
+                                fontSize: '0.78rem',
+                                cursor: 'pointer',
+                                boxShadow: viewMode === 'COST_STUDY' ? '0 2px 6px rgba(79,70,229,0.3)' : 'none',
+                                transition: 'all 0.15s'
+                            }}
+                        >
+                            <Calculator size={15} /> Coste/Hora y Tarifa
+                        </button>
                     </div>
 
                     {/* Month Navigator (solo en vista mensual) */}
@@ -386,15 +408,21 @@ const AnalyticsDashboard: React.FC = () => {
                 </div>
             </div>
 
-            {/* ===== MODO 1: CURSO ESCOLAR (Septiembre a Septiembre) ===== */}
-            {viewMode === 'ACADEMIC_YEAR' && academicYearData ? (
+            {/* ===== MODO 1: ESTUDIO COSTE/HORA Y TARIFA ENERO ===== */}
+            {viewMode === 'COST_STUDY' && academicYearData?.therapyCostStudy ? (
+                <TherapyCostStudy
+                    study={academicYearData.therapyCostStudy}
+                    startYear={academicStartYear}
+                />
+            ) : viewMode === 'ACADEMIC_YEAR' && academicYearData ? (
+                /* ===== MODO 2: CURSO ESCOLAR / EVOLUCIÓN (Septiembre a Septiembre) ===== */
                 <AcademicYearView
                     yearData={academicYearData}
                     onSelectMonth={handleSelectMonthFromYear}
                     onChangeStartYear={(yr) => setAcademicStartYear(yr)}
                 />
             ) : (
-                /* ===== MODO 2: VISTA MENSUAL ===== */
+                /* ===== MODO 3: VISTA MENSUAL ===== */
                 <>
                     {/* Uploader de Extracto Bancario */}
                     <BankStatementUploader

@@ -271,7 +271,7 @@ export const getMonthlyCollectionData = async (month: Date): Promise<MonthlyColl
  */
 export const getAcademicYearData = async (startYear: number = 2026): Promise<AcademicYearData> => {
     // Sincronizar todos los extractos bancarios desde la nube para asegurar que todos los usuarios (Ruth, etc.) tengan los datos actualizados
-    await fetchAllStatementsFromCloud(startYear).catch(() => {});
+    const cloudStatements = await fetchAllStatementsFromCloud(startYear).catch(() => ({} as Record<string, MonthlyStatementData>));
 
     const yearStart = new Date(startYear, 8, 1, 0, 0, 0);        // 1 Sep startYear
     const yearEnd = endOfMonth(new Date(startYear + 1, 8, 1));  // 30 Sep startYear+1
@@ -311,8 +311,8 @@ export const getAcademicYearData = async (startYear: number = 2026): Promise<Aca
         const monthLabel = format(d, 'MMMM yyyy', { locale: es });
         const shortLabel = format(d, 'MMM yy', { locale: es });
 
-        // Extracto bancario guardado
-        const stmt = getStatementForMonth(monthKey);
+        // Extracto bancario guardado (priorizar datos frescos de la nube y usar localStorage como respaldo)
+        const stmt = cloudStatements[monthKey] || getStatementForMonth(monthKey);
         const hasBankStatement = !!stmt && (stmt.movements?.length || 0) > 0;
         const bankIncome = stmt ? stmt.totalIncome : 0;
         const bankExpenses = stmt ? stmt.totalExpenses : 0;

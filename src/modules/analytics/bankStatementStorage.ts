@@ -204,7 +204,11 @@ export const fetchAllStatementsFromCloud = async (_startYear?: number): Promise<
                 cloudKeys.add(row.month_key);
                 const calculated = recalculateStatementTotals(row.data);
                 results[row.month_key] = calculated;
-                localStorage.setItem(`${STORAGE_KEY_PREFIX}${row.month_key}`, JSON.stringify(calculated));
+                try {
+                    localStorage.setItem(`${STORAGE_KEY_PREFIX}${row.month_key}`, JSON.stringify(calculated));
+                } catch {
+                    // Ignorar si localStorage está lleno o restringido; results ya tiene los datos de la nube
+                }
             }
         });
 

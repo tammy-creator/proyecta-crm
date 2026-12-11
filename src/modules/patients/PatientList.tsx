@@ -4,7 +4,7 @@ import { getPatients, getPatientById, createPatient, updatePatient, deletePatien
 import { supabase } from '../../lib/supabase';
 import { generateConsentSheetPDF, generateClinicalHistoryPDF } from '../../utils/consentPdfGenerator';
 import { getAppointmentsByPatient, deleteAppointmentsBatch, subscribeToCalendarSync, broadcastCalendarChange } from '../calendar/service';
-import { type Patient, type PatientFile, type PatientDiscountType } from './types';
+import { type Patient, type PatientFile, type PatientDiscountType, type ClinicalHistoryData } from './types';
 import { hasActiveDiscount, formatDiscountBadge, formatDiscountDescription, calculateDiscountedPrice, isDefaultExcludedServiceName } from './discountUtils';
 import { type Appointment } from '../calendar/types';
 import { getTherapists } from '../therapists/service';
@@ -721,64 +721,141 @@ const PatientList: React.FC = () => {
         const anySigned = allCanvases.some(c => c.getAttribute('data-signed') === 'true');
         setIsSigned(anySigned);
     };
+    const extractModalFields = (): Record<string, string> => {
+        const modalBody = document.getElementById('consent-modal-body');
+        if (!modalBody) return {};
+        const fields: Record<string, string> = {};
+        modalBody.querySelectorAll('[data-field-id]').forEach(el => {
+            const fieldId = el.getAttribute('data-field-id');
+            if (fieldId) {
+                fields[fieldId] = ((el as HTMLElement).innerText || '').trim();
+            }
+        });
+        return fields;
+    };
+
+    const buildClinicalHistoryData = (fields: Record<string, string>): ClinicalHistoryData => ({
+        interviewer: fields.interviewer || '',
+        first_consult_date: fields.first_consult_date || '',
+        age: fields.age || '',
+        birth_info: fields.birth_info || '',
+        contact_phone: fields.contact_phone || '',
+        education_stage: fields.education_stage || '',
+        informant: fields.informant || '',
+        consult_reason: fields.consult_reason || '',
+        family_history: fields.family_history || '',
+        development_assessment: fields.development_assessment || '',
+        diagnostic_impression: fields.diagnostic_impression || '',
+        evolution_followup: fields.evolution_followup || '',
+        discharge_notes: fields.discharge_notes || '',
+        updatedAt: new Date().toISOString(),
+    });
+
     const handleSaveDraftConsent = async () => {
         if (!selectedPatient?.id) return;
         setIsSending(true);
+        setProcessingStep('Guardando cambios...');
         try {
-            const extraFields: Record<string, string> = {};
-            document.querySelectorAll('[data-field-id]').forEach(el => {
-                const fieldId = el.getAttribute('data-field-id');
-                if (fieldId) {
-                    extraFields[fieldId] = (el as HTMLElement).innerText || '';
-                }
-            });
+            const extraFields = extractModalFields();
 
             const modalBody = document.getElementById('consent-modal-body');
-            console.log("[Save Draft] modalBody found:", !!modalBody);
+            console.log("[Save Draft] modalBody found:", !!modalBody, "mode:", consentModalMode);
 
             // Tutor 1
             const tutorCanvases = modalBody ? Array.from(modalBody.querySelectorAll('.signature-pad-canvas[data-role="tutor"]')) as HTMLCanvasElement[] : [];
             const signedTutorCanvas = tutorCanvases.find(c => c.getAttribute('data-signed') === 'true');
             const isTutorSigned = !!signedTutorCanvas;
             const tutorSignature = isTutorSigned ? signedTutorCanvas?.toDataURL('image/png') : selectedPatient.consentSignature;
-            console.log("[Save Draft] Tutor 1 signed:", isTutorSigned, "signature length:", tutorSignature?.length);
 
             // Tutor 2
             const tutor2Canvas = modalBody?.querySelector('.signature-pad-canvas[data-role="tutor2"]') as HTMLCanvasElement;
             const isTutor2Signed = tutor2Canvas?.getAttribute('data-signed') === 'true';
             const tutor2Signature = isTutor2Signed ? tutor2Canvas?.toDataURL('image/png') : selectedPatient.tutor2Signature;
-            console.log("[Save Draft] Tutor 2 canvas found:", !!tutor2Canvas, "signed:", isTutor2Signed, "signature length:", tutor2Signature?.length);
 
             // Therapist
             const therapistCanvas = modalBody?.querySelector('.signature-pad-canvas[data-role="therapist"]') as HTMLCanvasElement;
             const isTherapistSigned = therapistCanvas?.getAttribute('data-signed') === 'true';
             const therapistSignature = isTherapistSigned ? therapistCanvas?.toDataURL('image/png') : selectedPatient.therapistSignature;
-            console.log("[Save Draft] Therapist canvas found:", !!therapistCanvas, "signed:", isTherapistSigned, "signature length:", therapistSignature?.length);
 
-            const updatedPatientData = {
+            const updatedPatientData: Patient = {
                 ...selectedPatient as Patient,
                 consentSignature: tutorSignature,
                 tutor2Signature: tutor2Signature,
                 therapistSignature: therapistSignature,
-                schooling: extraFields.school_stage || extraFields.school_name || (selectedPatient as Patient).schooling,
-                allergies: extraFields.allergies_detail || (selectedPatient as Patient).allergies,
-                referralSource: extraFields.referral_detail || (selectedPatient as Patient).referralSource
+                ...(consentModalMode === 'consent'
+                    ? {
+                        schooling: extraFields.school_stage || extraFields.school_name || (selectedPatient as Patient).schooling,
+                        allergies: extraFields.allergies_detail || (selectedPatient as Patient).allergies,
+                        referralSource: extraFields.referral_detail || (selectedPatient as Patient).referralSource,
+                    }
+                    : {
+                        clinicalHistory: buildClinicalHistoryData(extraFields),
+                    }),
             };
 
-            await updatePatient(updatedPatientData);
-            showToast("Borrador guardado correctamente. Los cambios se han actualizado.", "success");
+            const savedPatient = await updatePatient(updatedPatientData);
+
+            let fileUploadFailed = false;
+            if (consentModalMode === 'history') {
+                setProcessingStep('Generando PDF de Historia Clínica...');
+                const clinicalHistoryPdf = await generateClinicalHistoryPDF(
+                    savedPatient,
+                    extraFields,
+                    savedPatient.therapistSignature || therapistSignature || null
+                );
+                const clinicalHistoryBlob = clinicalHistoryPdf.output('blob');
+
+                setProcessingStep('Guardando PDF en Archivos...');
+                try {
+                    const existingFiles = savedPatient.files || (selectedPatient as Patient).files || [];
+                    const oldHistoryFiles = existingFiles.filter(f => f.name === 'Historia_Clinica.pdf');
+
+                    const uploaded = await uploadPatientFileContent(
+                        selectedPatient.id,
+                        'Historia_Clinica.pdf',
+                        clinicalHistoryBlob,
+                        'application/pdf'
+                    );
+
+                    for (const oldFile of oldHistoryFiles) {
+                        if (oldFile.id !== uploaded.id) {
+                            await deletePatientFile(oldFile.id, selectedPatient.id, oldFile.name);
+                        }
+                    }
+                } catch (uploadError: any) {
+                    fileUploadFailed = true;
+                    console.error("Error subiendo Historia_Clinica.pdf en borrador/actualización:", uploadError);
+                    showToast(
+                        `Datos guardados, pero falló la subida del PDF a Archivos: ${uploadError?.message || 'Error de conexión'}`,
+                        "error"
+                    );
+                }
+            }
+
+            if (!fileUploadFailed) {
+                showToast(
+                    consentModalMode === 'history'
+                        ? "¡Historia Clínica guardada correctamente!"
+                        : "Borrador guardado correctamente. Los cambios se han actualizado.",
+                    "success"
+                );
+            }
 
             // Refresh local data efficiently
             const updated = await getPatientById(selectedPatient.id);
             if (updated) {
                 setSelectedPatient(updated);
                 setPatients(prev => prev.map(p => p.id === updated.id ? updated : p));
+                if (consentModalMode === 'history' && !fileUploadFailed) {
+                    setIsConsentViewMode(true);
+                }
             }
-        } catch (error) {
+        } catch (error: any) {
             console.error("Error guardando borrador:", error);
-            showToast("Error al guardar el borrador.", "error");
+            showToast(`Error al guardar: ${error?.message || 'Error inesperado'}`, "error");
         } finally {
             setIsSending(false);
+            setProcessingStep('');
         }
     };
     const handleDownloadPDF = async () => {
@@ -806,13 +883,7 @@ const PatientList: React.FC = () => {
             const therapistSignature = therapistCanvas?.getAttribute('data-signed') === 'true' ? therapistCanvas.toDataURL('image/png') : selectedPatient.therapistSignature;
             console.log("[PDF Download] Therapist canvas found:", !!therapistCanvas, "signed:", therapistCanvas?.getAttribute('data-signed') === 'true', "signature length:", therapistSignature?.length);
 
-            const extraFields: Record<string, string> = {};
-            document.querySelectorAll('[data-field-id]').forEach(el => {
-                const fieldId = el.getAttribute('data-field-id');
-                if (fieldId) {
-                    extraFields[fieldId] = (el as HTMLElement).innerText || '';
-                }
-            });
+            const extraFields = extractModalFields();
 
             // Generar documento dependiendo del modo
             let pdf;
@@ -848,53 +919,53 @@ const PatientList: React.FC = () => {
         setProcessingStep('Preparando documento...');
 
         try {
-            const extraFields: Record<string, string> = {};
-            document.querySelectorAll('[data-field-id]').forEach(el => {
-                const fieldId = el.getAttribute('data-field-id');
-                if (fieldId) {
-                    extraFields[fieldId] = (el as HTMLElement).innerText || '';
-                }
-            });
+            const extraFields = extractModalFields();
 
             const modalBody = document.getElementById('consent-modal-body');
-            console.log("[Save Consent] modalBody found:", !!modalBody);
+            console.log("[Save Consent] modalBody found:", !!modalBody, "mode:", consentModalMode);
 
             // Tutor 1
             const tutorCanvases = modalBody ? Array.from(modalBody.querySelectorAll('.signature-pad-canvas[data-role="tutor"]')) as HTMLCanvasElement[] : [];
-            console.log("[Save Consent] Tutor canvases found count:", tutorCanvases.length);
             const signedTutorCanvas = tutorCanvases.find(c => c.getAttribute('data-signed') === 'true');
             const isTutorSigned = !!signedTutorCanvas;
             const tutorSignature = isTutorSigned ? signedTutorCanvas?.toDataURL('image/png') : selectedPatient.consentSignature;
-            console.log("[Save Consent] Tutor 1 signed:", isTutorSigned, "signature length:", tutorSignature?.length);
 
             // Tutor 2
             const tutor2Canvas = modalBody?.querySelector('.signature-pad-canvas[data-role="tutor2"]') as HTMLCanvasElement;
             const isTutor2Signed = tutor2Canvas?.getAttribute('data-signed') === 'true';
             const tutor2Signature = isTutor2Signed ? tutor2Canvas?.toDataURL('image/png') : selectedPatient.tutor2Signature;
-            console.log("[Save Consent] Tutor 2 canvas found:", !!tutor2Canvas, "signed:", isTutor2Signed, "signature length:", tutor2Signature?.length);
 
             // Therapist
             const therapistCanvas = modalBody?.querySelector('.signature-pad-canvas[data-role="therapist"]') as HTMLCanvasElement;
             const isTherapistSigned = therapistCanvas?.getAttribute('data-signed') === 'true';
             const therapistSignature = isTherapistSigned ? therapistCanvas?.toDataURL('image/png') : selectedPatient.therapistSignature;
-            console.log("[Save Consent] Therapist canvas found:", !!therapistCanvas, "signed:", isTherapistSigned, "signature length:", therapistSignature?.length);
 
-            if (tutorSignature || tutor2Signature || therapistSignature) {
+            const hasValidSignature = consentModalMode === 'consent'
+                ? !!(tutorSignature || tutor2Signature || therapistSignature)
+                : !!therapistSignature;
+
+            if (hasValidSignature) {
                 const now = new Date().toISOString();
 
-                const updatedPatientData = {
+                const updatedPatientData: Patient = {
                     ...selectedPatient as Patient,
                     consentSignature: tutorSignature,
                     tutor2Signature: tutor2Signature,
                     therapistSignature: therapistSignature,
-                    consentLopd: true,
-                    consentDate: (isTutorSigned || isTutor2Signed || isTherapistSigned) ? now : selectedPatient.consentDate || now,
-                    schooling: extraFields.school_stage || extraFields.school_name || selectedPatient.schooling,
-                    allergies: extraFields.allergies_detail || selectedPatient.allergies,
-                    referralSource: extraFields.referral_detail || selectedPatient.referralSource
+                    ...(consentModalMode === 'consent'
+                        ? {
+                            consentLopd: true,
+                            consentDate: (isTutorSigned || isTutor2Signed || isTherapistSigned) ? now : selectedPatient.consentDate || now,
+                            schooling: extraFields.school_stage || extraFields.school_name || selectedPatient.schooling,
+                            allergies: extraFields.allergies_detail || selectedPatient.allergies,
+                            referralSource: extraFields.referral_detail || selectedPatient.referralSource,
+                        }
+                        : {
+                            clinicalHistory: buildClinicalHistoryData(extraFields),
+                        }),
                 };
 
-                await updatePatient(updatedPatientData);
+                const savedPatient = await updatePatient(updatedPatientData);
 
                 setProcessingStep('Generando documentación...');
                 let consentSheetBlob: Blob | null = null;
@@ -903,7 +974,7 @@ const PatientList: React.FC = () => {
 
                 if (consentModalMode === 'consent') {
                     const consentSheetPdf = await generateConsentSheetPDF(
-                        updatedPatientData,
+                        savedPatient,
                         extraFields,
                         tutorSignature || null,
                         tutor2Signature || null,
@@ -913,50 +984,56 @@ const PatientList: React.FC = () => {
                     consentSheetBlob = consentSheetPdf.output('blob');
                 } else {
                     const clinicalHistoryPdf = await generateClinicalHistoryPDF(
-                        updatedPatientData,
+                        savedPatient,
                         extraFields,
                         therapistSignature || null
                     );
                     clinicalHistoryBlob = clinicalHistoryPdf.output('blob');
                 }
-                const recipientEmail = updatedPatientData.tutor1?.email || updatedPatientData.email;
+                const recipientEmail = savedPatient.tutor1?.email || savedPatient.email;
 
                 setProcessingStep('Guardando en archivos...');
 
+                let uploadFailed = false;
                 // Guardar registro de archivo en el historial solo si NO es un re-envío silencioso
                 if (!options.isSilentResend) {
                     try {
-                        const existingFiles = (selectedPatient as Patient).files || [];
+                        const existingFiles = savedPatient.files || (selectedPatient as Patient).files || [];
 
                         if (consentModalMode === 'consent' && consentSheetBlob) {
-                            // Limpiar archivo de consentimiento anterior
                             const oldConsentFiles = existingFiles.filter(f => f.name === 'Ficha_Inscripcion_Firmada.pdf');
-                            for (const oldFile of oldConsentFiles) {
-                                await deletePatientFile(oldFile.id, selectedPatient.id, oldFile.name);
-                            }
-
-                            await uploadPatientFileContent(
+                            const uploaded = await uploadPatientFileContent(
                                 selectedPatient.id,
                                 'Ficha_Inscripcion_Firmada.pdf',
                                 consentSheetBlob,
                                 'application/pdf'
                             );
-                        } else if (consentModalMode === 'history' && clinicalHistoryBlob) {
-                            // Limpiar archivo de historia anterior
-                            const oldHistoryFiles = existingFiles.filter(f => f.name === 'Historia_Clinica.pdf');
-                            for (const oldFile of oldHistoryFiles) {
-                                await deletePatientFile(oldFile.id, selectedPatient.id, oldFile.name);
+                            for (const oldFile of oldConsentFiles) {
+                                if (oldFile.id !== uploaded.id) {
+                                    await deletePatientFile(oldFile.id, selectedPatient.id, oldFile.name);
+                                }
                             }
-
-                            await uploadPatientFileContent(
+                        } else if (consentModalMode === 'history' && clinicalHistoryBlob) {
+                            const oldHistoryFiles = existingFiles.filter(f => f.name === 'Historia_Clinica.pdf');
+                            const uploaded = await uploadPatientFileContent(
                                 selectedPatient.id,
                                 'Historia_Clinica.pdf',
                                 clinicalHistoryBlob,
                                 'application/pdf'
                             );
+                            for (const oldFile of oldHistoryFiles) {
+                                if (oldFile.id !== uploaded.id) {
+                                    await deletePatientFile(oldFile.id, selectedPatient.id, oldFile.name);
+                                }
+                            }
                         }
-                    } catch (uploadError) {
-                        console.warn("Fallo al gestionar registro de archivo, pero se ignora:", uploadError);
+                    } catch (uploadError: any) {
+                        uploadFailed = true;
+                        console.error("Error guardando archivo PDF:", uploadError);
+                        showToast(
+                            `Datos guardados, pero hubo un error al subir el PDF a Archivos: ${uploadError?.message || 'Error de conexión'}`,
+                            "error"
+                        );
                     }
                 }
 
@@ -969,7 +1046,7 @@ const PatientList: React.FC = () => {
                     supabase.functions.invoke('send-consent-email', {
                         body: {
                             email: recipientEmail,
-                            patient: { firstName: updatedPatientData.firstName, lastName: updatedPatientData.lastName, id: updatedPatientData.id },
+                            patient: { firstName: savedPatient.firstName, lastName: savedPatient.lastName, id: savedPatient.id },
                             pdfBase64: consentSheetBase64
                         }
                     }).then(({ data, error: invokeError }) => {
@@ -984,18 +1061,14 @@ const PatientList: React.FC = () => {
                         }
                     });
 
-                    if (!options.isSilentResend) {
+                    if (!options.isSilentResend && !uploadFailed) {
                         showToast('¡Ficha de Consentimiento guardada! El email se está enviando en segundo plano.', 'success');
                     }
                 } else if (consentModalMode === 'history') {
-                    if (!options.isSilentResend) {
+                    if (!options.isSilentResend && !uploadFailed) {
                         showToast('¡Historial Clínico guardado correctamente!', 'success');
                     }
                 }
-
-                setIsConsentModalOpen(false);
-                setIsConsentViewMode(false);
-                setIsSigned(false);
 
                 // Refresh local data efficiently
                 const refreshed = await getPatientById(selectedPatient.id);
@@ -1003,8 +1076,19 @@ const PatientList: React.FC = () => {
                     setSelectedPatient(refreshed);
                     setPatients(prev => prev.map(p => p.id === refreshed.id ? refreshed : p));
                 }
+
+                if (!uploadFailed) {
+                    setIsConsentModalOpen(false);
+                    setIsConsentViewMode(false);
+                    setIsSigned(false);
+                }
             } else {
-                showToast("No se ha detectado ninguna firma en el panel.", "error");
+                showToast(
+                    consentModalMode === 'history'
+                        ? "No se ha detectado la firma del terapeuta. Firma en el recuadro inferior o usa 'Guardar Borrador'."
+                        : "No se ha detectado ninguna firma en el panel.",
+                    "error"
+                );
             }
         } catch (error) {
             console.error("Error persistiendo firma o enviando email:", error);
@@ -1086,12 +1170,12 @@ const PatientList: React.FC = () => {
         if (file.name === 'Ficha_Inscripcion_Firmada.pdf') {
             setConsentModalMode('consent');
             setIsConsentViewMode(true);
-            setIsSigned(true);
+            setIsSigned(!!(selectedPatient?.consentSignature || selectedPatient?.tutor2Signature));
             setIsConsentModalOpen(true);
         } else if (file.name === 'Historia_Clinica.pdf') {
             setConsentModalMode('history');
             setIsConsentViewMode(true);
-            setIsSigned(true);
+            setIsSigned(!!selectedPatient?.therapistSignature);
             setIsConsentModalOpen(true);
         } else if (selectedPatient?.id) {
             try {
@@ -2327,7 +2411,7 @@ const PatientList: React.FC = () => {
                                                             onClick={() => {
                                                                 setConsentModalMode('consent');
                                                                 setIsConsentViewMode(!!hasConsentFile);
-                                                                setIsSigned(!!hasConsentFile);
+                                                                setIsSigned(!!(selectedPatient.consentSignature || selectedPatient.tutor2Signature));
                                                                 setIsConsentModalOpen(true);
                                                             }}
                                                             style={{ color: 'var(--color-status-info)', textDecoration: 'none' }}
@@ -2340,7 +2424,7 @@ const PatientList: React.FC = () => {
                                                             onClick={() => {
                                                                 setConsentModalMode('history');
                                                                 setIsConsentViewMode(!!hasHistoryFile);
-                                                                setIsSigned(!!hasHistoryFile);
+                                                                setIsSigned(!!selectedPatient.therapistSignature);
                                                                 setIsConsentModalOpen(true);
                                                             }}
                                                             style={{ color: 'var(--color-accent-blue)', textDecoration: 'none' }}
@@ -2801,7 +2885,7 @@ const PatientList: React.FC = () => {
                                 );
                             })()}
 
-                            {isConsentViewMode && (
+                            {(isConsentViewMode || (consentModalMode === 'history' && !!selectedPatient.clinicalHistory)) && (
                                 <>
                                     <button
                                         type="button"

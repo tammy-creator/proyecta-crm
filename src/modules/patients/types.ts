@@ -10,6 +10,23 @@ export interface PatientFile {
     uploadDate: string;
 }
 
+export interface ClinicalHistoryData {
+    interviewer?: string;
+    first_consult_date?: string;
+    age?: string;
+    birth_info?: string;
+    contact_phone?: string;
+    education_stage?: string;
+    informant?: string;
+    consult_reason?: string;
+    family_history?: string;
+    development_assessment?: string;
+    diagnostic_impression?: string;
+    evolution_followup?: string;
+    discharge_notes?: string;
+    updatedAt?: string;
+}
+
 export interface Patient {
     id: string;
     firstName: string;
@@ -49,6 +66,7 @@ export interface Patient {
     consentMarketing?: boolean;
     consentDate?: string;
     therapistSignature?: string;
+    clinicalHistory?: ClinicalHistoryData | null;
     therapistId?: string; // ID del terapeuta asignado
     resenaClic?: boolean;
     recibirRecordatoriosWhatsapp?: boolean; // Control de recordatorios de citas por WhatsApp

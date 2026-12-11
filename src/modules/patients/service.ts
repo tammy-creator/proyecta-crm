@@ -2,11 +2,36 @@ import { supabase } from '../../lib/supabase';
 import { type Patient, type PatientFile, type WaitingListEntry } from './types';
 import { calculateDiscountedPrice } from './discountUtils';
 
+const parseConsentSignature = (raw: string | null | undefined): {
+    tutor1?: string;
+    tutor2?: string;
+    therapist?: string;
+    clinicalHistory?: Patient['clinicalHistory'];
+} => {
+    if (!raw || typeof raw !== 'string') return {};
+    const trimmed = raw.trim();
+    if (trimmed.startsWith('{')) {
+        try {
+            const parsed = JSON.parse(trimmed);
+            return {
+                tutor1: parsed.tutor1 || undefined,
+                tutor2: parsed.tutor2 || undefined,
+                therapist: parsed.therapist || undefined,
+                clinicalHistory: parsed.clinicalHistory || undefined,
+            };
+        } catch {
+            return {};
+        }
+    }
+    return { tutor1: raw };
+};
+
 // ─── Helpers de mapeo BD → App ────────────────────────────────────────────────
 const mapPatient = (row: any): Patient => {
     const tutors = row.patient_tutors || [];
     const t1Row = tutors.find((t: any) => t.order_num === 1);
     const t2Row = tutors.find((t: any) => t.order_num === 2);
+    const sigData = parseConsentSignature(row.consent_signature);
 
     return {
         id: row.id,
@@ -24,15 +49,10 @@ const mapPatient = (row: any): Patient => {
         status: row.status,
         lastVisit: row.last_visit,
         notes: row.notes,
-        consentSignature: row.consent_signature && row.consent_signature.trim().startsWith('{')
-            ? (JSON.parse(row.consent_signature).tutor1 || undefined)
-            : row.consent_signature,
-        tutor2Signature: row.consent_signature && row.consent_signature.trim().startsWith('{')
-            ? (JSON.parse(row.consent_signature).tutor2 || undefined)
-            : undefined,
-        therapistSignature: row.consent_signature && row.consent_signature.trim().startsWith('{')
-            ? (JSON.parse(row.consent_signature).therapist || undefined)
-            : undefined,
+        consentSignature: sigData.tutor1,
+        tutor2Signature: sigData.tutor2,
+        therapistSignature: sigData.therapist,
+        clinicalHistory: row.clinical_history ?? sigData.clinicalHistory ?? null,
         consentLopd: row.consent_lopd,
         consentMarketing: row.consent_marketing,
         consentDate: row.consent_date,
@@ -254,7 +274,7 @@ export const updatePatient = async (patient: Patient): Promise<Patient> => {
         }
     }
 
-    const consentSignatureObj = {
+    const consentSignatureObj: Record<string, any> = {
         tutor1: tutor1Url || null,
         tutor2: tutor2Url || null,
         therapist: therapistUrl || null
@@ -289,6 +309,11 @@ export const updatePatient = async (patient: Patient): Promise<Patient> => {
         whatsapp_rgpd_enviado: patient.whatsappRgpdEnviado ?? false,
     };
 
+    const clinicalHistoryUpdate: Record<string, any> =
+        patient.clinicalHistory !== undefined
+            ? { clinical_history: patient.clinicalHistory }
+            : {};
+
     const discountUpdate = {
         discount_type: patient.discountType || null,
         discount_value: patient.discountType ? (patient.discountValue ?? null) : null,
@@ -298,14 +323,43 @@ export const updatePatient = async (patient: Patient): Promise<Patient> => {
 
     let { error: rootError } = await supabase
         .from('patients')
-        .update({ ...baseUpdate, ...discountUpdate })
+        .update({ ...baseUpdate, ...discountUpdate, ...clinicalHistoryUpdate })
         .eq('id', patient.id);
 
-    if (rootError && (rootError.code === '42703' || rootError.message?.includes('discount_'))) {
+    // Fallback si la columna clinical_history aún no existe en Supabase:
+    // guardamos los datos de historia clínica dentro del JSON de consent_signature para no perder ningún dato.
+    if (
+        rootError &&
+        patient.clinicalHistory !== undefined &&
+        (rootError.code === '42703' || rootError.code === 'PGRST204' || rootError.message?.includes('clinical_history'))
+    ) {
+        const fallbackSignatureObj = {
+            ...consentSignatureObj,
+            clinicalHistory: patient.clinicalHistory ?? null,
+        };
+        const hasFallbackData = !!(tutor1Url || tutor2Url || therapistUrl || patient.clinicalHistory);
+        const fallbackBase = {
+            ...baseUpdate,
+            consent_signature: hasFallbackData ? JSON.stringify(fallbackSignatureObj) : null,
+        };
+        const retryWithFallback = await supabase
+            .from('patients')
+            .update({ ...fallbackBase, ...discountUpdate })
+            .eq('id', patient.id);
+        rootError = retryWithFallback.error;
+
+        if (rootError && (rootError.code === '42703' || rootError.message?.includes('discount_'))) {
+            if (patient.discountType) {
+                throw new Error('Falta ejecutar la migración de columnas de descuento en Supabase.');
+            }
+            const fallbackNoDiscount = await supabase.from('patients').update(fallbackBase).eq('id', patient.id);
+            rootError = fallbackNoDiscount.error;
+        }
+    } else if (rootError && (rootError.code === '42703' || rootError.message?.includes('discount_'))) {
         if (patient.discountType) {
             throw new Error('Falta ejecutar la migración de columnas de descuento en Supabase.');
         }
-        const fallback = await supabase.from('patients').update(baseUpdate).eq('id', patient.id);
+        const fallback = await supabase.from('patients').update({ ...baseUpdate, ...clinicalHistoryUpdate }).eq('id', patient.id);
         rootError = fallback.error;
     }
 

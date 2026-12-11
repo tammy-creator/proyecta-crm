@@ -16,27 +16,49 @@ interface ConsentDocumentProps {
     mode?: 'consent' | 'history';
 }
 
-const EditableLine: React.FC<{ defaultValue?: string; placeholder?: string; minWidth?: string; fieldId?: string }> = ({ defaultValue = '', placeholder = '', minWidth = '100px', fieldId }) => (
-    <span
-        contentEditable={true}
-        suppressContentEditableWarning={true}
-        className="editable-line"
-        style={{ minWidth, display: 'inline-block', borderBottom: '1px solid #cbd5e1' }}
-        data-placeholder={placeholder}
-        data-field-id={fieldId}
-    >{defaultValue}</span>
-);
+const EditableLine: React.FC<{ defaultValue?: string; placeholder?: string; minWidth?: string; fieldId?: string }> = ({ defaultValue = '', placeholder = '', minWidth = '100px', fieldId }) => {
+    const ref = React.useRef<HTMLSpanElement>(null);
 
-const EditableArea: React.FC<{ placeholder?: string; minHeight?: string; fieldId?: string }> = ({ placeholder = '', minHeight = '60px', fieldId }) => (
-    <div
-        contentEditable={true}
-        suppressContentEditableWarning={true}
-        className="editable-area"
-        style={{ minHeight, border: '1px solid #e2e8f0', padding: '0.5rem', borderRadius: '4px' }}
-        data-placeholder={placeholder}
-        data-field-id={fieldId}
-    ></div>
-);
+    React.useEffect(() => {
+        if (ref.current) {
+            ref.current.innerText = defaultValue || '';
+        }
+    }, [defaultValue]);
+
+    return (
+        <span
+            ref={ref}
+            contentEditable={true}
+            suppressContentEditableWarning={true}
+            className="editable-line"
+            style={{ minWidth, display: 'inline-block', borderBottom: '1px solid #cbd5e1' }}
+            data-placeholder={placeholder}
+            data-field-id={fieldId}
+        />
+    );
+};
+
+const EditableArea: React.FC<{ defaultValue?: string; placeholder?: string; minHeight?: string; fieldId?: string }> = ({ defaultValue = '', placeholder = '', minHeight = '60px', fieldId }) => {
+    const ref = React.useRef<HTMLDivElement>(null);
+
+    React.useEffect(() => {
+        if (ref.current) {
+            ref.current.innerText = defaultValue || '';
+        }
+    }, [defaultValue]);
+
+    return (
+        <div
+            ref={ref}
+            contentEditable={true}
+            suppressContentEditableWarning={true}
+            className="editable-area"
+            style={{ minHeight, border: '1px solid #e2e8f0', padding: '0.5rem', borderRadius: '4px', whiteSpace: 'pre-wrap' }}
+            data-placeholder={placeholder}
+            data-field-id={fieldId}
+        />
+    );
+};
 
 const DocHeader: React.FC<{ title?: React.ReactNode; subtitle?: React.ReactNode }> = ({ title, subtitle }) => (
     <div className="doc-header" style={{ textAlign: 'center', marginBottom: '2rem' }}>
@@ -93,7 +115,7 @@ const SignatureBox: React.FC<{
 
             <div className="signature-pad-container" style={{ position: 'relative', border: '2px dashed #cbd5e1', height: '140px', backgroundColor: 'white', borderRadius: '8px', cursor: isInteractive ? 'crosshair' : 'default' }}>
                 {signatureUrl && !showCanvas ? (
-                    <img src={imgSrc} alt="Firma" style={{ width: '100%', height: '100%', objectFit: 'contain', padding: '10px' }} />
+                    <img src={imgSrc} alt="Firma" crossOrigin="anonymous" style={{ width: '100%', height: '100%', objectFit: 'contain', padding: '10px' }} />
                 ) : isInteractive ? (
                     <canvas
                         className={`signature-pad-canvas signature-role-${role}`}
@@ -132,11 +154,13 @@ const ConsentDocument: React.FC<ConsentDocumentProps> = ({
     startDrawing, draw, stopDrawing, clearSignature,
     mode = 'consent'
 }) => {
-    const today = new Date();
+    const today = React.useMemo(() => new Date(), []);
+    const todayStr = React.useMemo(() => today.toLocaleDateString('es-ES'), [today]);
     const day = today.getDate().toString();
     const monthNames = ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre"];
     const month = monthNames[today.getMonth()];
     const yearStr = today.getFullYear().toString();
+    const ch = patient.clinicalHistory || {};
     const calculatedAge = React.useMemo(() => {
         if (!patient?.birthDate) return patient?.age?.toString() || '';
         const today = new Date();
@@ -412,31 +436,31 @@ const ConsentDocument: React.FC<ConsentDocumentProps> = ({
                     <div className="doc-page" style={{ minHeight: '800px' }}>
                         <DocHeader title="HISTORIA CLÍNICA" />
                         <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '1rem', marginBottom: '3rem', fontSize: '0.9rem' }}>
-                            <div><strong>Entrevistador:</strong> <EditableLine placeholder="Nombre del entrevistador..." minWidth="200px" fieldId="interviewer" /></div>
-                            <div><strong>Fecha 1ra Consulta:</strong> <EditableLine defaultValue={today.toLocaleDateString('es-ES')} minWidth="120px" fieldId="first_consult_date" /></div>
+                            <div><strong>Entrevistador:</strong> <EditableLine defaultValue={ch.interviewer || ''} placeholder="Nombre del entrevistador..." minWidth="200px" fieldId="interviewer" /></div>
+                            <div><strong>Fecha 1ra Consulta:</strong> <EditableLine defaultValue={ch.first_consult_date || todayStr} minWidth="120px" fieldId="first_consult_date" /></div>
                         </div>
                         <section style={{ marginBottom: '3rem' }}>
                             <h4 style={{ fontSize: '1.05rem', color: '#2c3e50', marginBottom: '1rem' }}>I. DATOS PERSONALES</h4>
                             <div style={{ display: 'grid', gridTemplateColumns: '3fr 1fr', gap: '1rem', marginBottom: '0.5rem', fontSize: '0.9rem' }}>
                                 <div><strong>Nombre:</strong> {patient.firstName} {patient.lastName}</div>
-                                <div><strong>Edad:</strong> <EditableLine defaultValue={calculatedAge} placeholder="......" minWidth="40px" /></div>
+                                <div><strong>Edad:</strong> <EditableLine defaultValue={ch.age || calculatedAge} placeholder="......" minWidth="40px" fieldId="age" /></div>
                             </div>
-                            <div style={{ marginBottom: '0.5rem', fontSize: '0.9rem' }}><strong>Fecha y lugar de nacimiento:</strong> <EditableLine defaultValue={patient.birthDate ? new Date(patient.birthDate).toLocaleDateString() : ''} placeholder="……………………………………………" minWidth="250px" /></div>
-                            <div style={{ marginBottom: '0.5rem', fontSize: '0.9rem' }}><strong>Telf de contacto:</strong> <EditableLine defaultValue={patient.phone} placeholder="………………………" minWidth="150px" /></div>
-                            <div style={{ marginBottom: '0.5rem', fontSize: '0.9rem' }}><strong>Etapa educativa:</strong> <EditableLine defaultValue={patient.schooling} placeholder="………………………" minWidth="150px" /></div>
-                            <div style={{ marginBottom: '0.5rem', fontSize: '0.9rem' }}><strong>Informante:</strong> <EditableLine placeholder="…………………………………………………………" minWidth="300px" fieldId="informant" /></div>
+                            <div style={{ marginBottom: '0.5rem', fontSize: '0.9rem' }}><strong>Fecha y lugar de nacimiento:</strong> <EditableLine defaultValue={ch.birth_info || (patient.birthDate ? new Date(patient.birthDate).toLocaleDateString('es-ES') : '')} placeholder="……………………………………………" minWidth="250px" fieldId="birth_info" /></div>
+                            <div style={{ marginBottom: '0.5rem', fontSize: '0.9rem' }}><strong>Telf de contacto:</strong> <EditableLine defaultValue={ch.contact_phone || patient.phone || ''} placeholder="………………………" minWidth="150px" fieldId="contact_phone" /></div>
+                            <div style={{ marginBottom: '0.5rem', fontSize: '0.9rem' }}><strong>Etapa educativa:</strong> <EditableLine defaultValue={ch.education_stage || patient.schooling || ''} placeholder="………………………" minWidth="150px" fieldId="education_stage" /></div>
+                            <div style={{ marginBottom: '0.5rem', fontSize: '0.9rem' }}><strong>Informante:</strong> <EditableLine defaultValue={ch.informant || ''} placeholder="…………………………………………………………" minWidth="300px" fieldId="informant" /></div>
                         </section>
                         <section style={{ marginBottom: '3rem' }}>
                             <h4 style={{ fontSize: '1.05rem', color: '#2c3e50', marginBottom: '1rem' }}>II. MOTIVO DE CONSULTA</h4>
-                            <EditableArea placeholder="Escriba motivo de consulta..." minHeight="80px" fieldId="consult_reason" />
+                            <EditableArea defaultValue={ch.consult_reason || ''} placeholder="Escriba motivo de consulta..." minHeight="80px" fieldId="consult_reason" />
                         </section>
                         <section style={{ marginBottom: '3rem' }}>
                             <h4 style={{ fontSize: '1.05rem', color: '#2c3e50', marginBottom: '1rem' }}>III. ANTECEDENTES FAMILIARES</h4>
-                            <EditableArea placeholder="Escriba antecedentes familiares..." minHeight="80px" fieldId="family_history" />
+                            <EditableArea defaultValue={ch.family_history || ''} placeholder="Escriba antecedentes familiares..." minHeight="80px" fieldId="family_history" />
                         </section>
                         <section style={{ marginBottom: '3rem' }}>
                             <h4 style={{ fontSize: '1.05rem', color: '#2c3e50', marginBottom: '1rem' }}>IV. VALORACIÓN DEL DESARROLLO/MOMENTO ACTUAL</h4>
-                            <EditableArea placeholder="Escriba valoración de desarrollo..." minHeight="150px" fieldId="development_assessment" />
+                            <EditableArea defaultValue={ch.development_assessment || ''} placeholder="Escriba valoración de desarrollo..." minHeight="150px" fieldId="development_assessment" />
                         </section>
                     </div>
 
@@ -446,15 +470,15 @@ const ConsentDocument: React.FC<ConsentDocumentProps> = ({
                     <div className="doc-page" style={{ minHeight: '600px' }}>
                         <section style={{ marginBottom: '5rem' }}>
                             <h4 style={{ fontSize: '1.05rem', color: '#2c3e50', marginBottom: '1rem' }}>V. IMPRESIÓN DIAGNÓSTICA/DIAGNÓSTICO PROPUESTO</h4>
-                            <EditableArea placeholder="Escriba los detalles de impresión diagnóstica..." minHeight="200px" fieldId="diagnostic_impression" />
+                            <EditableArea defaultValue={ch.diagnostic_impression || ''} placeholder="Escriba los detalles de impresión diagnóstica..." minHeight="200px" fieldId="diagnostic_impression" />
                         </section>
                         <section style={{ marginBottom: '5rem' }}>
                             <h4 style={{ fontSize: '1.05rem', color: '#2c3e50', marginBottom: '1rem' }}>VI. EVOLUCIÓN</h4>
-                            <EditableArea placeholder="Escriba el seguimiento y evolución..." minHeight="200px" fieldId="evolution_followup" />
+                            <EditableArea defaultValue={ch.evolution_followup || ''} placeholder="Escriba el seguimiento y evolución..." minHeight="200px" fieldId="evolution_followup" />
                         </section>
                         <section style={{ marginBottom: '5rem' }}>
                             <h4 style={{ fontSize: '1.05rem', color: '#2c3e50', marginBottom: '1rem' }}>VII. ALTA</h4>
-                            <EditableArea placeholder="Escriba las condiciones del alta..." minHeight="150px" fieldId="discharge_notes" />
+                            <EditableArea defaultValue={ch.discharge_notes || ''} placeholder="Escriba las condiciones del alta..." minHeight="150px" fieldId="discharge_notes" />
                         </section>
                         <div style={{ marginTop: '3rem' }}>
                             <SignatureBox

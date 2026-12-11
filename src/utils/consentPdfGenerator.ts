@@ -122,7 +122,9 @@ const ensureBase64 = async (signature: string | null): Promise<string | null> =>
                 resolve(null);
             }
         };
-        img.src = signature;
+        img.src = (signature.startsWith('http://') || signature.startsWith('https://'))
+            ? `${signature}${signature.includes('?') ? '&' : '?'}t=${Date.now()}`
+            : signature;
     });
 };
 
@@ -698,7 +700,9 @@ export const generateClinicalHistoryPDF = async (
 ): Promise<jsPDF> => {
     const doc = new jsPDF({ orientation: 'p', unit: 'pt', format: 'a4', compress: true });
     const pageWidth = doc.internal.pageSize.getWidth();
+    const pageHeight = doc.internal.pageSize.getHeight();
     const margin = 50;
+    const bottomMargin = 50;
     const contentWidth = pageWidth - (margin * 2);
 
     let logoBase64 = null;
@@ -708,20 +712,42 @@ export const generateClinicalHistoryPDF = async (
         console.warn("Could not load logo", e);
     }
 
+    const ch = patient.clinicalHistory || {};
+    const getField = (key: keyof typeof ch, fallback = ''): string => {
+        if (Object.prototype.hasOwnProperty.call(extraFields, key)) {
+            const fromDom = extraFields[key];
+            return fromDom !== '' ? fromDom : fallback;
+        }
+        const fromSaved = ch[key];
+        if (typeof fromSaved === 'string' && fromSaved !== '') return fromSaved;
+        return fallback;
+    };
+
     const therapistSigBase64 = await ensureBase64(therapistSignature);
-    const age = extraFields['age'] || calculateAge(patient.birthDate);
+    const age = getField('age', calculateAge(patient.birthDate));
+    const birthInfo = getField('birth_info', formatDate(patient.birthDate));
+    const contactPhone = getField('contact_phone', patient.phone || '');
+    const educationStage = getField('education_stage', patient.schooling || '');
     const today = new Date();
 
+    const ensureSpace = (currentY: number, neededHeight: number): number => {
+        if (currentY + neededHeight > pageHeight - bottomMargin) {
+            doc.addPage();
+            return 50;
+        }
+        return currentY;
+    };
+
     // ----------------------------------------------------
-    // PAGE 7: HISTORIA CLÍNICA (1)
+    // PAGE 1: HISTORIA CLÍNICA (1)
     // ----------------------------------------------------
     let y = drawHeader(doc, 'HISTORIA CLÍNICA', '', logoBase64);
 
     doc.setFontSize(10);
     doc.setTextColor(51, 65, 85);
 
-    const interviewer = extraFields['interviewer'] || '';
-    const firstConsultDate = extraFields['first_consult_date'] || today.toLocaleDateString('es-ES');
+    const interviewer = getField('interviewer', '');
+    const firstConsultDate = getField('first_consult_date', today.toLocaleDateString('es-ES'));
 
     doc.setFont('helvetica', 'bold');
     doc.text(`Entrevistador:`, margin, y); doc.setFont('helvetica', 'normal'); doc.text(interviewer, margin + 80, y);
@@ -729,15 +755,46 @@ export const generateClinicalHistoryPDF = async (
     doc.text(`Fecha 1ra Consulta:`, margin + 250, y); doc.setFont('helvetica', 'normal'); doc.text(firstConsultDate, margin + 360, y);
     y += 30;
 
-    const sectionTitle = (title: string, startY: number) => {
+    const sectionTitle = (title: string, startY: number): number => {
+        const safeY = ensureSpace(startY, 40);
         doc.setFontSize(11);
         doc.setTextColor(44, 62, 80);
         doc.setFont('helvetica', 'bold');
-        doc.text(title, margin, startY);
+        doc.text(title, margin, safeY);
         doc.setFontSize(10);
         doc.setTextColor(51, 65, 85);
         doc.setFont('helvetica', 'normal');
-        return startY + 20;
+        return safeY + 18;
+    };
+
+    const printClinicalSection = (title: string, rawText: string, startY: number, spacingAfter = 22): number => {
+        let currentY = sectionTitle(title, startY);
+        const trimmed = (rawText || '').trim();
+        if (!trimmed) {
+            return currentY + spacingAfter;
+        }
+
+        const lineHeight = 14;
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(10);
+        doc.setTextColor(51, 65, 85);
+
+        const paragraphs = trimmed.split(/\r?\n/);
+        for (const para of paragraphs) {
+            if (!para.trim()) {
+                currentY = ensureSpace(currentY, lineHeight);
+                currentY += lineHeight * 0.6;
+                continue;
+            }
+            const wrappedLines: string[] = doc.splitTextToSize(para, contentWidth);
+            for (const line of wrappedLines) {
+                currentY = ensureSpace(currentY, lineHeight);
+                doc.text(line, margin, currentY);
+                currentY += lineHeight;
+            }
+        }
+
+        return currentY + spacingAfter;
     };
 
     y = sectionTitle('I. DATOS PERSONALES', y);
@@ -748,54 +805,31 @@ export const generateClinicalHistoryPDF = async (
     y += 15;
 
     doc.setFont('helvetica', 'bold');
-    doc.text('Fecha y lugar de nacimiento:', margin, y); doc.setFont('helvetica', 'normal'); doc.text(formatDate(patient.birthDate), margin + 160, y);
+    doc.text('Fecha y lugar de nacimiento:', margin, y); doc.setFont('helvetica', 'normal'); doc.text(birthInfo, margin + 150, y);
     y += 15;
 
     doc.setFont('helvetica', 'bold');
-    doc.text('Telf de contacto:', margin, y); doc.setFont('helvetica', 'normal'); doc.text(patient.phone || '', margin + 100, y);
+    doc.text('Telf de contacto:', margin, y); doc.setFont('helvetica', 'normal'); doc.text(contactPhone, margin + 95, y);
     y += 15;
 
     doc.setFont('helvetica', 'bold');
-    doc.text('Etapa educativa:', margin, y); doc.setFont('helvetica', 'normal'); doc.text(patient.schooling || '', margin + 100, y);
+    doc.text('Etapa educativa:', margin, y); doc.setFont('helvetica', 'normal'); doc.text(educationStage, margin + 95, y);
     y += 15;
 
-    const informant = extraFields['informant'] || '';
+    const informant = getField('informant', '');
     doc.setFont('helvetica', 'bold');
     doc.text('Informante:', margin, y); doc.setFont('helvetica', 'normal'); doc.text(informant, margin + 70, y);
-    y += 30;
+    y += 28;
 
-    y = sectionTitle('II. MOTIVO DE CONSULTA', y);
-    const consultReason = extraFields['consult_reason'] || '';
-    y = printJustifiedText(doc, consultReason, margin, y, contentWidth, 14) + 20;
-
-    y = sectionTitle('III. ANTECEDENTES FAMILIARES', y);
-    const familyHistory = extraFields['family_history'] || '';
-    y = printJustifiedText(doc, familyHistory, margin, y, contentWidth, 14) + 20;
-
-    y = sectionTitle('IV. VALORACIÓN DEL DESARROLLO/MOMENTO ACTUAL', y);
-    const devAssessment = extraFields['development_assessment'] || '';
-    y = printJustifiedText(doc, devAssessment, margin, y, contentWidth, 14);
-
-
-    // ----------------------------------------------------
-    // PAGE 8: HISTORIA CLÍNICA (2)
-    // ----------------------------------------------------
-    doc.addPage();
-    y = 50;
-
-    y = sectionTitle('V. IMPRESIÓN DIAGNÓSTICA/DIAGNÓSTICO PROPUESTO', y);
-    const diagImpression = extraFields['diagnostic_impression'] || '';
-    y = printJustifiedText(doc, diagImpression, margin, y, contentWidth, 14) + 40;
-
-    y = sectionTitle('VI. EVOLUCIÓN', y);
-    const evolution = extraFields['evolution_followup'] || '';
-    y = printJustifiedText(doc, evolution, margin, y, contentWidth, 14) + 40;
-
-    y = sectionTitle('VII. ALTA', y);
-    const discharge = extraFields['discharge_notes'] || '';
-    y = printJustifiedText(doc, discharge, margin, y, contentWidth, 14) + 60;
+    y = printClinicalSection('II. MOTIVO DE CONSULTA', getField('consult_reason', ''), y, 22);
+    y = printClinicalSection('III. ANTECEDENTES FAMILIARES', getField('family_history', ''), y, 22);
+    y = printClinicalSection('IV. VALORACIÓN DEL DESARROLLO/MOMENTO ACTUAL', getField('development_assessment', ''), y, 24);
+    y = printClinicalSection('V. IMPRESIÓN DIAGNÓSTICA/DIAGNÓSTICO PROPUESTO', getField('diagnostic_impression', ''), y, 24);
+    y = printClinicalSection('VI. EVOLUCIÓN', getField('evolution_followup', ''), y, 24);
+    y = printClinicalSection('VII. ALTA', getField('discharge_notes', ''), y, 30);
 
     // Signature box Therapist
+    y = ensureSpace(y, 160);
     doc.setDrawColor(226, 232, 240);
     doc.setFillColor(248, 250, 252);
     doc.roundedRect(margin, y, contentWidth, 150, 8, 8, 'FD');

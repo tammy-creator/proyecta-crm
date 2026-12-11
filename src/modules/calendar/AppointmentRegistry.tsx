@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
     format,
@@ -26,15 +26,25 @@ import {
     AlertCircle,
     Filter,
     Link as LinkIcon,
-    Tag
+    Tag,
+    RefreshCw,
+    Ban,
+    Trash2,
+    CheckSquare
 } from 'lucide-react';
-import { getAppointments, updateAppointment, subscribeToCalendarSync } from './service';
-import { getTransactions, createTransaction, updateTransaction, isNonClinicalSession, computePatientBalances } from '../billing/service';
+import { getAppointments, updateAppointment, deleteAppointmentsBatch, subscribeToCalendarSync } from './service';
+import {
+    getTransactionsByAppointmentIds,
+    getCreditAndSaldoTransactions,
+    createTransaction,
+    updateTransaction,
+    isNonClinicalSession,
+    computePatientBalances
+} from '../billing/service';
 import { type Transaction } from '../billing/types';
 import { type Appointment, type AppointmentStatus } from './types';
 import { classifyAppointment, type PatientLookupItem } from './appointmentClassifier';
-import { getPatients } from '../patients/service';
-import { type Patient } from '../patients/types';
+import { getPatientsForRegistry, type RegistryPatientSummary } from '../patients/service';
 import { hasActiveDiscount, formatDiscountBadge, formatDiscountDescription, calculateDiscountedPrice } from '../patients/discountUtils';
 import { getServices } from '../admin/service';
 import { type ClinicalService } from '../admin/types';
@@ -48,11 +58,14 @@ const AppointmentRegistry: React.FC = () => {
     const navigate = useNavigate();
     const { showToast } = useToast();
 
-    const [loading, setLoading] = useState(true);
+    const [initialLoading, setInitialLoading] = useState(true);
+    const [isFetching, setIsFetching] = useState(false);
+    const [hasRemoteUpdates, setHasRemoteUpdates] = useState(false);
     const [appointments, setAppointments] = useState<Appointment[]>([]);
     const [transactions, setTransactions] = useState<Transaction[]>([]);
+    const [saldoTransactions, setSaldoTransactions] = useState<Transaction[]>([]);
     const [patientsList, setPatientsList] = useState<PatientLookupItem[]>([]);
-    const [fullPatients, setFullPatients] = useState<Patient[]>([]);
+    const [fullPatients, setFullPatients] = useState<RegistryPatientSummary[]>([]);
     const [clinicalServices, setClinicalServices] = useState<ClinicalService[]>([]);
 
     // Filters
@@ -68,49 +81,36 @@ const AppointmentRegistry: React.FC = () => {
     const [selectedAppt, setSelectedAppt] = useState<Appointment | null>(null);
     const [isModalOpen, setIsModalOpen] = useState(false);
 
-    useEffect(() => {
-        fetchData();
+    // Multi-select & bulk actions (solo Admin)
+    const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+    const [bulkStatusValue, setBulkStatusValue] = useState<string>('');
+    const [bulkPaymentValue, setBulkPaymentValue] = useState<string>('');
+    const [isBulkProcessing, setIsBulkProcessing] = useState(false);
+    const [isBulkCancelModalOpen, setIsBulkCancelModalOpen] = useState(false);
+    const [bulkCancelMode, setBulkCancelMode] = useState<'cancel' | 'delete'>('cancel');
+    const [bulkCancelReason, setBulkCancelReason] = useState('');
+    const lastSelectedIndexRef = useRef<number | null>(null);
+    const selectAllCheckboxRef = useRef<HTMLInputElement | null>(null);
 
-        const unsubscribe = subscribeToCalendarSync(() => {
-            fetchData();
-        });
+    // Refs for race-condition protection & suppressing self-triggered realtime echoes
+    const fetchRequestIdRef = useRef(0);
+    const hasLoadedOnceRef = useRef(false);
+    const lastLocalMutationAtRef = useRef(0);
 
-        const handleVisibility = () => {
-            if (document.visibilityState === 'visible') {
-                fetchData();
-            }
-        };
+    const markLocalMutation = useCallback(() => {
+        lastLocalMutationAtRef.current = Date.now();
+    }, []);
 
-        window.addEventListener('focus', fetchData);
-        document.addEventListener('visibilitychange', handleVisibility);
+    const isTherapist = isRole('THERAPIST');
+    const effectiveTherapistId = isTherapist ? user?.therapistId : undefined;
 
-        return () => {
-            unsubscribe();
-            window.removeEventListener('focus', fetchData);
-            document.removeEventListener('visibilitychange', handleVisibility);
-        };
-    }, [startDate, endDate]);
-
-    const fetchData = async () => {
-        setLoading(true);
+    // 1. Cargar datos de referencia (pacientes ligeros, servicios y saldos) UNA sola vez al montar o al refrescar manualmente
+    const fetchReferenceData = useCallback(async () => {
         try {
-            const start = new Date(startDate);
-            const end = new Date(endDate);
-            end.setHours(23, 59, 59, 999);
-
-            if (!isValid(start) || !isValid(end)) {
-                setLoading(false);
-                return;
-            }
-
-            const effectiveTherapistId = isRole('THERAPIST') ? user?.therapistId : undefined;
-            const effectiveTherapistName = isRole('THERAPIST') ? user?.name : undefined;
-
-            const [data, txData, fetchedPatients, fetchedServices] = await Promise.all([
-                getAppointments(start, end, effectiveTherapistId),
-                getTransactions(effectiveTherapistName),
-                getPatients().catch(() => [] as Patient[]),
-                getServices().catch(() => [] as ClinicalService[])
+            const [fetchedPatients, fetchedServices, fetchedSaldoTxs] = await Promise.all([
+                getPatientsForRegistry().catch(() => [] as RegistryPatientSummary[]),
+                getServices().catch(() => [] as ClinicalService[]),
+                getCreditAndSaldoTransactions().catch(() => [] as Transaction[])
             ]);
 
             const pList: PatientLookupItem[] = fetchedPatients.map(p => ({
@@ -123,15 +123,175 @@ const AppointmentRegistry: React.FC = () => {
             setFullPatients(fetchedPatients);
             setClinicalServices(fetchedServices);
             setPatientsList(pList);
-            setAppointments(data);
-            setTransactions(txData);
+            setSaldoTransactions(fetchedSaldoTxs);
         } catch (error) {
+            console.error("Error fetching reference data:", error);
+        }
+    }, []);
+
+    // 2. Cargar citas del rango de fechas y SOLO las transacciones vinculadas a esas citas
+    const fetchRangeData = useCallback(async (fromDate: string, toDate: string) => {
+        if (!fromDate || !toDate) return;
+
+        const start = new Date(`${fromDate}T00:00:00`);
+        const end = new Date(`${toDate}T23:59:59.999`);
+
+        if (!isValid(start) || !isValid(end) || start > end) {
+            return;
+        }
+
+        const requestId = ++fetchRequestIdRef.current;
+        if (!hasLoadedOnceRef.current) {
+            setInitialLoading(true);
+        }
+        setIsFetching(true);
+
+        try {
+            const apptData = await getAppointments(start, end, effectiveTherapistId);
+            if (requestId !== fetchRequestIdRef.current) return;
+
+            const apptIds = apptData.map(a => a.id);
+            const txData = await getTransactionsByAppointmentIds(apptIds);
+            if (requestId !== fetchRequestIdRef.current) return;
+
+            setAppointments(apptData);
+            setTransactions(txData);
+            setHasRemoteUpdates(false);
+            hasLoadedOnceRef.current = true;
+        } catch (error) {
+            if (requestId !== fetchRequestIdRef.current) return;
             console.error("Error fetching appointments:", error);
             showToast("Error al cargar el registro de citas", "error");
         } finally {
-            setLoading(false);
+            if (requestId === fetchRequestIdRef.current) {
+                setInitialLoading(false);
+                setIsFetching(false);
+            }
+        }
+    }, [effectiveTherapistId, showToast]);
+
+    // Refrescar solo las transacciones de una cita editada (en lugar de descargar toda la tabla)
+    const refreshSingleAppointmentTx = useCallback(async (appointmentId: string, refreshSaldo: boolean = false) => {
+        try {
+            const [updatedTxs, refreshedSaldo] = await Promise.all([
+                getTransactionsByAppointmentIds([appointmentId]),
+                refreshSaldo ? getCreditAndSaldoTransactions().catch(() => null) : Promise.resolve(null)
+            ]);
+
+            setTransactions(prev => {
+                const withoutThisAppt = prev.filter(t => t.appointmentId !== appointmentId);
+                return [...updatedTxs, ...withoutThisAppt];
+            });
+
+            if (refreshedSaldo) {
+                setSaldoTransactions(refreshedSaldo);
+            }
+        } catch (err) {
+            console.error("Error refreshing single appointment transaction:", err);
+        }
+    }, []);
+
+    // Carga inicial de datos de referencia + suscripción pasiva a cambios remotos (sin recargar automáticamente)
+    useEffect(() => {
+        fetchReferenceData();
+
+        const unsubscribe = subscribeToCalendarSync((event) => {
+            // Ignorar eventos de fichaje (sin appointmentId) y ecos de nuestras propias ediciones recientes
+            if (!event?.appointmentId) return;
+            if (Date.now() - lastLocalMutationAtRef.current < 4000) return;
+            setHasRemoteUpdates(true);
+        });
+
+        return () => {
+            unsubscribe();
+        };
+    }, [fetchReferenceData]);
+
+    // Carga del rango de fechas con debounce para que filtrar por fecha sea fluido y sin parpadeos
+    useEffect(() => {
+        if (!hasLoadedOnceRef.current) {
+            fetchRangeData(startDate, endDate);
+            return;
+        }
+
+        const timer = window.setTimeout(() => {
+            fetchRangeData(startDate, endDate);
+        }, 250);
+
+        return () => {
+            window.clearTimeout(timer);
+        };
+    }, [startDate, endDate, fetchRangeData]);
+
+    const handleManualRefresh = async () => {
+        await Promise.all([
+            fetchReferenceData(),
+            fetchRangeData(startDate, endDate)
+        ]);
+    };
+
+    const handleStartDateChange = (newStart: string) => {
+        setStartDate(newStart);
+        if (newStart && endDate && newStart > endDate) {
+            setEndDate(newStart);
         }
     };
+
+    const handleEndDateChange = (newEnd: string) => {
+        setEndDate(newEnd);
+        if (newEnd && startDate && newEnd < startDate) {
+            setStartDate(newEnd);
+        }
+    };
+
+    // Índices O(1) para evitar búsquedas lineales repetidas por fila
+    const transactionsByApptId = useMemo(() => {
+        const map = new Map<string, Transaction>();
+        for (const tx of transactions) {
+            if (tx.appointmentId && !map.has(tx.appointmentId)) {
+                map.set(tx.appointmentId, tx);
+            }
+        }
+        return map;
+    }, [transactions]);
+
+    const patientsById = useMemo(() => {
+        const map = new Map<string, RegistryPatientSummary>();
+        for (const p of fullPatients) {
+            map.set(p.id, p);
+        }
+        return map;
+    }, [fullPatients]);
+
+    const patientsByName = useMemo(() => {
+        const map = new Map<string, RegistryPatientSummary>();
+        for (const p of fullPatients) {
+            const key = `${p.firstName} ${p.lastName}`.trim().toLowerCase();
+            if (key && !map.has(key)) {
+                map.set(key, p);
+            }
+        }
+        return map;
+    }, [fullPatients]);
+
+    const servicesById = useMemo(() => {
+        const map = new Map<string, ClinicalService>();
+        for (const s of clinicalServices) {
+            map.set(s.id, s);
+        }
+        return map;
+    }, [clinicalServices]);
+
+    const servicesByName = useMemo(() => {
+        const map = new Map<string, ClinicalService>();
+        for (const s of clinicalServices) {
+            const key = s.name.trim().toLowerCase();
+            if (key && !map.has(key)) {
+                map.set(key, s);
+            }
+        }
+        return map;
+    }, [clinicalServices]);
 
     const getPaymentInfo = (appt: Appointment) => {
         // Bloqueos y sesiones no asistenciales nunca tienen pago pendiente
@@ -139,7 +299,7 @@ const AppointmentRegistry: React.FC = () => {
             return null;
         }
 
-        const tx = transactions.find(t => t.appointmentId === appt.id);
+        const tx = transactionsByApptId.get(appt.id);
         if (tx) {
             let label = tx.method || (tx.status === 'Pagado' ? 'Pagado' : 'Pendiente');
             if (tx.method === 'Fin de mes') {
@@ -234,8 +394,8 @@ const AppointmentRegistry: React.FC = () => {
     };
 
     const patientBalances = React.useMemo(() => {
-        return computePatientBalances(transactions, patientsList);
-    }, [transactions, patientsList]);
+        return computePatientBalances(saldoTransactions, patientsList);
+    }, [saldoTransactions, patientsList]);
 
     const classifiedAppointments = React.useMemo(() => {
         return appointments.map(appt => ({
@@ -264,7 +424,7 @@ const AppointmentRegistry: React.FC = () => {
             } else if (classification.category === 'CLINICAL') {
                 clinicalCount++;
                 const payInfo = getPaymentInfo(appt);
-                const tx = transactions.find(t => t.appointmentId === appt.id);
+                const tx = transactionsByApptId.get(appt.id);
                 const effectiveAmount = (appt.price != null && appt.price > 0) ? appt.price : (tx?.amount && tx.amount > 0 ? tx.amount : 0);
 
                 if (payInfo?.isPaid) {
@@ -313,11 +473,12 @@ const AppointmentRegistry: React.FC = () => {
             const end = parseISO(appt.end);
             const status: AppointmentStatus = now >= end ? 'Finalizada' : 'Programada';
 
-            const matchedPat = fullPatients.find(p => p.id === patientId);
+            const matchedPat = patientsById.get(patientId);
             const psychSrv = clinicalServices.find(s => s.name.trim().toLowerCase().includes('psicolog'));
             const baseFormalPrice = appt.price && appt.price > 0 ? appt.price : (psychSrv?.price ?? 40);
             const formalPrice = calculateDiscountedPrice(baseFormalPrice, matchedPat, psychSrv?.id, psychSrv?.name || 'Sesión Psicología').finalPrice;
 
+            markLocalMutation();
             await updateAppointment({
                 ...appt,
                 patientId,
@@ -326,6 +487,7 @@ const AppointmentRegistry: React.FC = () => {
                 type: 'Sesión Psicología',
                 price: formalPrice
             });
+            markLocalMutation();
 
             setAppointments(prev => prev.map(a => a.id === appt.id ? {
                 ...a,
@@ -390,6 +552,11 @@ const AppointmentRegistry: React.FC = () => {
 
 
     const handleAmountChange = async (appt: Appointment, newAmount: number) => {
+        const currentDisplayed = appt.price != null ? appt.price : (appt.type === 'Sesión Grupal' ? 25 : 40);
+        if (isNaN(newAmount) || newAmount === currentDisplayed) {
+            return;
+        }
+
         if (isNonClinicalSession(appt.patientName, appt.type, appt.status)) {
             showToast("Esta cita o bloqueo es de tipo no asistencial y no admite importe.", "info");
             return;
@@ -402,10 +569,12 @@ const AppointmentRegistry: React.FC = () => {
         }
 
         try {
+            markLocalMutation();
             await updateAppointment({ ...appt, price: newAmount });
+            markLocalMutation();
             setAppointments(prev => prev.map(a => a.id === appt.id ? { ...a, price: newAmount } : a));
-            const txData = await getTransactions(isRole('THERAPIST') ? user?.name : undefined);
-            setTransactions(txData);
+            const existingTx = transactionsByApptId.get(appt.id);
+            await refreshSingleAppointmentTx(appt.id, existingTx?.method === 'Saldo a favor');
             showToast(`Importe actualizado a ${newAmount}€`, 'success');
         } catch (error) {
             console.error("Error updating amount:", error);
@@ -420,7 +589,11 @@ const AppointmentRegistry: React.FC = () => {
             return;
         }
 
+        const previousMethod = payInfo?.method;
+        const involvesSaldo = method === 'Saldo a favor' || previousMethod === 'Saldo a favor';
+
         try {
+            markLocalMutation();
             if (method === 'PENDIENTE') {
                 // 1. Delete transactions for this appt
                 const txToDelete = transactions.filter(t => t.appointmentId === appt.id);
@@ -438,31 +611,40 @@ const AppointmentRegistry: React.FC = () => {
                 }
 
                 await updateAppointment({ ...appt, isPaid: false, status: newStatus });
+                markLocalMutation();
 
                 setAppointments(prev => prev.map(a => a.id === appt.id ? { ...a, isPaid: false, status: newStatus } : a));
                 showToast("Cobro eliminado", 'info');
             } else {
-                // 1. Validate we have a patient (auto-resolve by name if patientId is null)
+                // 1. Validate we have a patient (auto-resolve from cached list first, then DB fallback)
                 let effectivePatientId = appt.patientId;
                 if (!effectivePatientId && appt.patientName) {
-                    try {
-                        const { data: matchedPatients } = await supabase
-                            .from('patients')
-                            .select('id, first_name, last_name');
-                        if (matchedPatients) {
-                            const targetNorm = normalizeSearchText(appt.patientName);
-                            const match = matchedPatients.find(p =>
-                                normalizeSearchText(`${p.first_name} ${p.last_name}`) === targetNorm
-                            );
-                            if (match) {
-                                effectivePatientId = match.id;
-                                await updateAppointment({ ...appt, patientId: match.id });
-                                appt.patientId = match.id;
-                                setAppointments(prev => prev.map(a => a.id === appt.id ? { ...a, patientId: match.id } : a));
+                    const targetNorm = normalizeSearchText(appt.patientName);
+                    const cachedMatch = patientsList.find(p => normalizeSearchText(p.name) === targetNorm);
+                    if (cachedMatch) {
+                        effectivePatientId = cachedMatch.id;
+                        await updateAppointment({ ...appt, patientId: cachedMatch.id });
+                        appt.patientId = cachedMatch.id;
+                        setAppointments(prev => prev.map(a => a.id === appt.id ? { ...a, patientId: cachedMatch.id } : a));
+                    } else {
+                        try {
+                            const { data: matchedPatients } = await supabase
+                                .from('patients')
+                                .select('id, first_name, last_name');
+                            if (matchedPatients) {
+                                const match = matchedPatients.find(p =>
+                                    normalizeSearchText(`${p.first_name} ${p.last_name}`) === targetNorm
+                                );
+                                if (match) {
+                                    effectivePatientId = match.id;
+                                    await updateAppointment({ ...appt, patientId: match.id });
+                                    appt.patientId = match.id;
+                                    setAppointments(prev => prev.map(a => a.id === appt.id ? { ...a, patientId: match.id } : a));
+                                }
                             }
+                        } catch (e) {
+                            console.warn("Could not auto-resolve patientId:", e);
                         }
-                    } catch (e) {
-                        console.warn("Could not auto-resolve patientId:", e);
                     }
                 }
 
@@ -482,7 +664,7 @@ const AppointmentRegistry: React.FC = () => {
                 const nowIso = new Date().toISOString();
 
                 // 3. Check if transaction already exists to update it, or create new one
-                const existingTx = transactions.find(t => t.appointmentId === appt.id);
+                const existingTx = transactionsByApptId.get(appt.id);
                 const effectiveAmount = (appt.price != null && appt.price > 0)
                     ? appt.price
                     : (existingTx?.amount && existingTx.amount > 0 ? existingTx.amount : 60);
@@ -497,6 +679,12 @@ const AppointmentRegistry: React.FC = () => {
                     }
                 }
 
+                const effectivePaymentDate = isPaid
+                    ? (existingTx?.status === 'Pagado'
+                        ? (existingTx.paymentDate || appt.paymentDate || nowIso)
+                        : nowIso)
+                    : undefined;
+
                 if (existingTx) {
                     await updateTransaction({
                         ...existingTx,
@@ -504,7 +692,7 @@ const AppointmentRegistry: React.FC = () => {
                         status: txStatus,
                         method: method as any,
                         amount: effectiveAmount,
-                        paymentDate: isPaid ? nowIso : undefined
+                        paymentDate: effectivePaymentDate
                     });
                 } else {
                     await createTransaction({
@@ -515,7 +703,7 @@ const AppointmentRegistry: React.FC = () => {
                         amount: effectiveAmount,
                         method: method as any,
                         date: appt.start,
-                        paymentDate: isPaid ? nowIso : undefined,
+                        paymentDate: effectivePaymentDate,
                         status: txStatus,
                         category: appt.type || 'Sesión',
                         notes: `Gestionado desde Registro de Citas`
@@ -539,15 +727,15 @@ const AppointmentRegistry: React.FC = () => {
                     }
                 }
 
-                await updateAppointment({ ...appt, isPaid, status: newStatus });
+                await updateAppointment({ ...appt, isPaid, status: newStatus, paymentDate: effectivePaymentDate });
+                markLocalMutation();
 
-                setAppointments(prev => prev.map(a => a.id === appt.id ? { ...a, isPaid, status: newStatus } : a));
+                setAppointments(prev => prev.map(a => a.id === appt.id ? { ...a, isPaid, status: newStatus, paymentDate: effectivePaymentDate } : a));
                 showToast(isPaid ? `Cobro registrado: ${method}` : `Asignado a: ${method} (Pendiente)`, 'success');
             }
 
-            // Refresh transactions
-            const txData = await getTransactions(isRole('THERAPIST') ? user?.name : undefined);
-            setTransactions(txData);
+            // Refresh only this appointment's transaction (and saldo if affected)
+            await refreshSingleAppointmentTx(appt.id, involvesSaldo);
         } catch (error: any) {
             console.error("Error updating payment full detail:", error);
             const msg = error.message || error.details || "Error desconocido";
@@ -558,9 +746,10 @@ const AppointmentRegistry: React.FC = () => {
     const handlePaymentDateChange = async (appt: Appointment, newDateStr: string) => {
         if (!newDateStr) return;
         const newPaymentDateIso = new Date(`${newDateStr}T12:00:00Z`).toISOString();
-        const existingTx = transactions.find(t => t.appointmentId === appt.id);
+        const existingTx = transactionsByApptId.get(appt.id);
 
         try {
+            markLocalMutation();
             if (existingTx) {
                 await updateTransaction({
                     ...existingTx,
@@ -571,10 +760,10 @@ const AppointmentRegistry: React.FC = () => {
                 ...appt,
                 paymentDate: newPaymentDateIso
             });
+            markLocalMutation();
 
             setAppointments(prev => prev.map(a => a.id === appt.id ? { ...a, paymentDate: newPaymentDateIso } : a));
-            const txData = await getTransactions(isRole('THERAPIST') ? user?.name : undefined);
-            setTransactions(txData);
+            await refreshSingleAppointmentTx(appt.id, false);
             showToast(`Fecha de cobro actualizada al ${format(parseISO(newPaymentDateIso), 'dd/MM/yyyy')}`, 'success');
         } catch (error: any) {
             console.error("Error updating payment date:", error);
@@ -584,11 +773,13 @@ const AppointmentRegistry: React.FC = () => {
 
     const handleStatusChange = async (appt: Appointment, newStatus: AppointmentStatus) => {
         try {
+            markLocalMutation();
             const isPaid = newStatus === 'Cobrada' ? true : (newStatus === 'Finalizada' || newStatus === 'Cancelada' ? false : appt.isPaid);
             await updateAppointment({ ...appt, status: newStatus, isPaid });
+            markLocalMutation();
             setAppointments(prev => prev.map(a => a.id === appt.id ? { ...a, status: newStatus, isPaid } : a));
-            const txData = await getTransactions(isRole('THERAPIST') ? user?.name : undefined);
-            setTransactions(txData);
+            const existingTx = transactionsByApptId.get(appt.id);
+            await refreshSingleAppointmentTx(appt.id, existingTx?.method === 'Saldo a favor');
             showToast(`Estado actualizado a ${newStatus}`, 'success');
         } catch (error) {
             console.error("Error updating status:", error);
@@ -608,9 +799,453 @@ const AppointmentRegistry: React.FC = () => {
         setIsModalOpen(true);
     };
 
-    const uniqueTherapists = Array.from(new Set(appointments.map(a => JSON.stringify({ id: a.therapistId, name: a.therapistName }))))
-        .map(s => JSON.parse(s))
-        .sort((a, b) => a.name.localeCompare(b.name));
+    const uniqueTherapists = useMemo(() => {
+        const map = new Map<string, string>();
+        for (const a of appointments) {
+            if (a.therapistId && !map.has(a.therapistId)) {
+                map.set(a.therapistId, a.therapistName || '');
+            }
+        }
+        return Array.from(map.entries())
+            .map(([id, name]) => ({ id, name }))
+            .sort((a, b) => a.name.localeCompare(b.name));
+    }, [appointments]);
+
+    // Limpiar IDs seleccionados que ya no existen en las citas cargadas (ej. al cambiar rango de fechas)
+    useEffect(() => {
+        const validIds = new Set(appointments.map(a => a.id));
+        setSelectedIds(prev => {
+            if (prev.size === 0) return prev;
+            const next = new Set<string>();
+            prev.forEach(id => {
+                if (validIds.has(id)) next.add(id);
+            });
+            return next.size === prev.size ? prev : next;
+        });
+        lastSelectedIndexRef.current = null;
+    }, [appointments]);
+
+    const selectedVisibleEntries = useMemo(() => {
+        if (selectedIds.size === 0) return [];
+        return filteredAppointments.filter(({ appt }) => selectedIds.has(appt.id));
+    }, [filteredAppointments, selectedIds]);
+
+    const allVisibleSelected = filteredAppointments.length > 0 && selectedVisibleEntries.length === filteredAppointments.length;
+    const someVisibleSelected = selectedVisibleEntries.length > 0 && !allVisibleSelected;
+
+    useEffect(() => {
+        if (selectAllCheckboxRef.current) {
+            selectAllCheckboxRef.current.indeterminate = someVisibleSelected;
+        }
+    }, [someVisibleSelected]);
+
+    const handleToggleSelectAll = () => {
+        if (allVisibleSelected) {
+            setSelectedIds(prev => {
+                const next = new Set(prev);
+                filteredAppointments.forEach(({ appt }) => next.delete(appt.id));
+                return next;
+            });
+        } else {
+            setSelectedIds(prev => {
+                const next = new Set(prev);
+                filteredAppointments.forEach(({ appt }) => next.add(appt.id));
+                return next;
+            });
+        }
+        lastSelectedIndexRef.current = null;
+    };
+
+    const handleToggleSelectRow = (apptId: string, rowIndex: number, shiftKey: boolean) => {
+        setSelectedIds(prev => {
+            const next = new Set(prev);
+            const willSelect = !next.has(apptId);
+
+            if (shiftKey && lastSelectedIndexRef.current !== null) {
+                const startIdx = Math.min(lastSelectedIndexRef.current, rowIndex);
+                const endIdx = Math.max(lastSelectedIndexRef.current, rowIndex);
+                for (let i = startIdx; i <= endIdx; i++) {
+                    const entry = filteredAppointments[i];
+                    if (entry) {
+                        if (willSelect) next.add(entry.appt.id);
+                        else next.delete(entry.appt.id);
+                    }
+                }
+            } else {
+                if (willSelect) next.add(apptId);
+                else next.delete(apptId);
+            }
+
+            return next;
+        });
+        lastSelectedIndexRef.current = rowIndex;
+    };
+
+    const clearSelection = () => {
+        setSelectedIds(new Set());
+        lastSelectedIndexRef.current = null;
+    };
+
+    const openBulkCancelModal = () => {
+        if (selectedVisibleEntries.length === 0) return;
+        setBulkCancelMode('cancel');
+        setBulkCancelReason('');
+        setIsBulkCancelModalOpen(true);
+    };
+
+    const handleBulkCancelConfirm = async () => {
+        if (selectedVisibleEntries.length === 0 || isBulkProcessing) return;
+        setIsBulkProcessing(true);
+
+        let processedCount = 0;
+        let skippedReconciled = 0;
+        let skippedAlreadyCancelled = 0;
+        const affectedApptIds: string[] = [];
+        let touchedSaldo = false;
+
+        try {
+            markLocalMutation();
+
+            if (bulkCancelMode === 'delete') {
+                const deletableIds: string[] = [];
+                for (const { appt } of selectedVisibleEntries) {
+                    const payInfo = getPaymentInfo(appt);
+                    if (payInfo?.isReconciled) {
+                        skippedReconciled++;
+                        continue;
+                    }
+                    if (payInfo?.method === 'Saldo a favor') touchedSaldo = true;
+                    deletableIds.push(appt.id);
+                }
+
+                if (deletableIds.length > 0) {
+                    await deleteAppointmentsBatch(deletableIds);
+                    markLocalMutation();
+                    const deletedSet = new Set(deletableIds);
+                    setAppointments(prev => prev.filter(a => !deletedSet.has(a.id)));
+                    setTransactions(prev => prev.filter(t => !deletedSet.has(t.appointmentId)));
+                    if (touchedSaldo) {
+                        const refreshedSaldo = await getCreditAndSaldoTransactions().catch(() => null);
+                        if (refreshedSaldo) setSaldoTransactions(refreshedSaldo);
+                    }
+                    processedCount = deletableIds.length;
+                }
+            } else {
+                const reasonText = bulkCancelReason.trim();
+                const updatedMap = new Map<string, Appointment>();
+
+                for (const { appt } of selectedVisibleEntries) {
+                    const payInfo = getPaymentInfo(appt);
+                    if (payInfo?.isReconciled) {
+                        skippedReconciled++;
+                        continue;
+                    }
+                    if (appt.status === 'Cancelada' && !reasonText) {
+                        skippedAlreadyCancelled++;
+                        continue;
+                    }
+
+                    const existingTx = transactionsByApptId.get(appt.id);
+                    if (existingTx) {
+                        if (existingTx.method === 'Saldo a favor') touchedSaldo = true;
+                        const { error: delTxErr } = await supabase
+                            .from('transactions')
+                            .delete()
+                            .eq('appointment_id', appt.id);
+                        if (delTxErr) throw delTxErr;
+                    }
+
+                    const updatedAppt: Appointment = {
+                        ...appt,
+                        status: 'Cancelada',
+                        isPaid: false,
+                        paymentDate: undefined,
+                        cancellationReason: reasonText || appt.cancellationReason || 'Anulada en lote desde Registro de Citas'
+                    };
+
+                    await updateAppointment(updatedAppt);
+                    updatedMap.set(appt.id, updatedAppt);
+                    affectedApptIds.push(appt.id);
+                    processedCount++;
+                }
+
+                markLocalMutation();
+
+                if (updatedMap.size > 0) {
+                    setAppointments(prev => prev.map(a => updatedMap.get(a.id) ?? a));
+                    const affectedSet = new Set(affectedApptIds);
+                    setTransactions(prev => prev.filter(t => !affectedSet.has(t.appointmentId)));
+                    if (touchedSaldo) {
+                        const refreshedSaldo = await getCreditAndSaldoTransactions().catch(() => null);
+                        if (refreshedSaldo) setSaldoTransactions(refreshedSaldo);
+                    }
+                }
+            }
+
+            setIsBulkCancelModalOpen(false);
+            clearSelection();
+
+            const notes: string[] = [];
+            if (skippedReconciled > 0) notes.push(`${skippedReconciled} cotejada(s) omitida(s)`);
+            if (skippedAlreadyCancelled > 0) notes.push(`${skippedAlreadyCancelled} ya cancelada(s)`);
+            const suffix = notes.length > 0 ? ` (${notes.join(', ')})` : '';
+
+            if (processedCount > 0) {
+                const verb = bulkCancelMode === 'delete'
+                    ? (processedCount === 1 ? 'cita eliminada' : 'citas eliminadas')
+                    : (processedCount === 1 ? 'cita anulada' : 'citas anuladas');
+                showToast(`${processedCount} ${verb} correctamente${suffix}`, 'success');
+            } else {
+                showToast(`No se modificó ninguna cita${suffix}`, 'info');
+            }
+        } catch (error: any) {
+            console.error("Error in bulk cancel/delete:", error);
+            showToast(`Error al procesar la anulación masiva: ${error?.message || 'Error desconocido'}`, 'error');
+        } finally {
+            setIsBulkProcessing(false);
+        }
+    };
+
+    const handleBulkStatusApply = async () => {
+        if (!bulkStatusValue || selectedVisibleEntries.length === 0 || isBulkProcessing) return;
+
+        if (bulkStatusValue === 'Cancelada') {
+            setBulkStatusValue('');
+            openBulkCancelModal();
+            return;
+        }
+
+        const newStatus = bulkStatusValue as AppointmentStatus;
+        setIsBulkProcessing(true);
+
+        let updatedCount = 0;
+        let skippedCount = 0;
+        const updatedMap = new Map<string, Appointment>();
+        const affectedIds: string[] = [];
+        let touchedSaldo = false;
+
+        try {
+            markLocalMutation();
+
+            for (const { appt, classification } of selectedVisibleEntries) {
+                if (classification.category === 'OPERATIONAL_BLOCK') {
+                    skippedCount++;
+                    continue;
+                }
+                const payInfo = getPaymentInfo(appt);
+                const nextIsPaid = newStatus === 'Cobrada'
+                    ? true
+                    : (newStatus === 'Finalizada' ? false : appt.isPaid);
+
+                if (payInfo?.isReconciled && nextIsPaid === false) {
+                    skippedCount++;
+                    continue;
+                }
+                if (payInfo?.method === 'Saldo a favor') touchedSaldo = true;
+
+                const updatedAppt: Appointment = { ...appt, status: newStatus, isPaid: nextIsPaid };
+                await updateAppointment(updatedAppt);
+                updatedMap.set(appt.id, updatedAppt);
+                affectedIds.push(appt.id);
+                updatedCount++;
+            }
+
+            markLocalMutation();
+
+            if (updatedMap.size > 0) {
+                setAppointments(prev => prev.map(a => updatedMap.get(a.id) ?? a));
+                const refreshedTxs = await getTransactionsByAppointmentIds(affectedIds);
+                const affectedSet = new Set(affectedIds);
+                setTransactions(prev => [...refreshedTxs, ...prev.filter(t => !affectedSet.has(t.appointmentId))]);
+                if (touchedSaldo) {
+                    const refreshedSaldo = await getCreditAndSaldoTransactions().catch(() => null);
+                    if (refreshedSaldo) setSaldoTransactions(refreshedSaldo);
+                }
+            }
+
+            setBulkStatusValue('');
+            clearSelection();
+
+            if (updatedCount > 0) {
+                const suffix = skippedCount > 0 ? ` (${skippedCount} omitida(s))` : '';
+                showToast(`${updatedCount} ${updatedCount === 1 ? 'cita actualizada' : 'citas actualizadas'} a "${newStatus}"${suffix}`, 'success');
+            } else {
+                showToast("No se pudo actualizar ninguna de las citas seleccionadas", 'info');
+            }
+        } catch (error: any) {
+            console.error("Error in bulk status update:", error);
+            showToast(`Error al actualizar estados: ${error?.message || 'Error desconocido'}`, 'error');
+        } finally {
+            setIsBulkProcessing(false);
+        }
+    };
+
+    const handleBulkPaymentApply = async () => {
+        if (!bulkPaymentValue || selectedVisibleEntries.length === 0 || isBulkProcessing) return;
+
+        const method = bulkPaymentValue;
+        setIsBulkProcessing(true);
+
+        let updatedCount = 0;
+        let skippedReconciled = 0;
+        let skippedInvalid = 0;
+        const updatedMap = new Map<string, Appointment>();
+        const affectedIds: string[] = [];
+        let touchedSaldo = false;
+
+        try {
+            markLocalMutation();
+            const now = new Date();
+            const nowIso = now.toISOString();
+
+            for (const { appt } of selectedVisibleEntries) {
+                const payInfo = getPaymentInfo(appt);
+                if (payInfo?.isReconciled) {
+                    skippedReconciled++;
+                    continue;
+                }
+                if (payInfo?.method === 'Saldo a favor') touchedSaldo = true;
+
+                if (method === 'PENDIENTE') {
+                    if (isNonClinicalSession(appt.patientName, appt.type, appt.status)) {
+                        skippedInvalid++;
+                        continue;
+                    }
+                    const { error: delErr } = await supabase
+                        .from('transactions')
+                        .delete()
+                        .eq('appointment_id', appt.id);
+                    if (delErr) throw delErr;
+
+                    const end = parseISO(appt.end);
+                    let newStatus = appt.status;
+                    if (appt.status === 'Cobrada') {
+                        newStatus = now < end ? 'Programada' : 'Finalizada';
+                    }
+
+                    const updatedAppt: Appointment = { ...appt, isPaid: false, status: newStatus, paymentDate: undefined };
+                    await updateAppointment(updatedAppt);
+                    updatedMap.set(appt.id, updatedAppt);
+                    affectedIds.push(appt.id);
+                    updatedCount++;
+                    continue;
+                }
+
+                if (isNonClinicalSession(appt.patientName, appt.type, appt.status)) {
+                    skippedInvalid++;
+                    continue;
+                }
+
+                // Auto-resolve patientId from cached list if missing
+                let effectivePatientId = appt.patientId;
+                if (!effectivePatientId && appt.patientName) {
+                    const targetNorm = normalizeSearchText(appt.patientName);
+                    const cachedMatch = patientsList.find(p => normalizeSearchText(p.name) === targetNorm);
+                    if (cachedMatch) {
+                        effectivePatientId = cachedMatch.id;
+                    }
+                }
+
+                if (!effectivePatientId) {
+                    skippedInvalid++;
+                    continue;
+                }
+
+                const txStatus = method === 'Fin de mes' ? 'Pendiente' : 'Pagado';
+                const isPaid = method !== 'Fin de mes';
+                const existingTx = transactionsByApptId.get(appt.id);
+                const effectiveAmount = (appt.price != null && appt.price > 0)
+                    ? appt.price
+                    : (existingTx?.amount && existingTx.amount > 0 ? existingTx.amount : 60);
+
+                const effectivePaymentDate = isPaid
+                    ? (existingTx?.status === 'Pagado'
+                        ? (existingTx.paymentDate || appt.paymentDate || nowIso)
+                        : nowIso)
+                    : undefined;
+
+                if (existingTx) {
+                    await updateTransaction({
+                        ...existingTx,
+                        patientId: effectivePatientId,
+                        status: txStatus,
+                        method: method as any,
+                        amount: effectiveAmount,
+                        paymentDate: effectivePaymentDate
+                    });
+                } else {
+                    await createTransaction({
+                        appointmentId: appt.id,
+                        patientId: effectivePatientId,
+                        patientName: appt.patientName || '',
+                        therapistName: appt.therapistName || '',
+                        amount: effectiveAmount,
+                        method: method as any,
+                        date: appt.start,
+                        paymentDate: effectivePaymentDate,
+                        status: txStatus,
+                        category: appt.type || 'Sesión',
+                        notes: 'Gestionado en lote desde Registro de Citas'
+                    });
+                }
+
+                const end = parseISO(appt.end);
+                let newStatus = appt.status;
+                if (isPaid) {
+                    if (now >= end || appt.status === 'Finalizada' || getEffectiveStatus(appt) === 'Finalizada' || getEffectiveStatus(appt) === 'Cobrada') {
+                        newStatus = 'Cobrada';
+                    }
+                } else if (appt.status === 'Cobrada') {
+                    newStatus = now < end ? 'Programada' : 'Finalizada';
+                }
+
+                const updatedAppt: Appointment = {
+                    ...appt,
+                    patientId: effectivePatientId,
+                    isPaid,
+                    status: newStatus,
+                    paymentDate: effectivePaymentDate
+                };
+                await updateAppointment(updatedAppt);
+                updatedMap.set(appt.id, updatedAppt);
+                affectedIds.push(appt.id);
+                updatedCount++;
+            }
+
+            markLocalMutation();
+
+            if (updatedMap.size > 0) {
+                setAppointments(prev => prev.map(a => updatedMap.get(a.id) ?? a));
+                const refreshedTxs = await getTransactionsByAppointmentIds(affectedIds);
+                const affectedSet = new Set(affectedIds);
+                setTransactions(prev => [...refreshedTxs, ...prev.filter(t => !affectedSet.has(t.appointmentId))]);
+                if (touchedSaldo) {
+                    const refreshedSaldo = await getCreditAndSaldoTransactions().catch(() => null);
+                    if (refreshedSaldo) setSaldoTransactions(refreshedSaldo);
+                }
+            }
+
+            setBulkPaymentValue('');
+            clearSelection();
+
+            const notes: string[] = [];
+            if (skippedReconciled > 0) notes.push(`${skippedReconciled} cotejada(s) omitida(s)`);
+            if (skippedInvalid > 0) notes.push(`${skippedInvalid} no asistencial(es)/sin paciente`);
+            const suffix = notes.length > 0 ? ` (${notes.join(', ')})` : '';
+
+            if (updatedCount > 0) {
+                const label = method === 'PENDIENTE' ? 'Pendiente (cobro eliminado)' : method;
+                showToast(`${updatedCount} ${updatedCount === 1 ? 'cita actualizada' : 'citas actualizadas'} → ${label}${suffix}`, 'success');
+            } else {
+                showToast(`No se pudo aplicar la forma de pago${suffix}`, 'info');
+            }
+        } catch (error: any) {
+            console.error("Error in bulk payment update:", error);
+            showToast(`Error al actualizar formas de pago: ${error?.message || 'Error desconocido'}`, 'error');
+        } finally {
+            setIsBulkProcessing(false);
+        }
+    };
 
     return (
         <div className="appt-registry-container">
@@ -706,7 +1341,7 @@ const AppointmentRegistry: React.FC = () => {
                         <input
                             type="date"
                             value={startDate}
-                            onChange={e => setStartDate(e.target.value)}
+                            onChange={e => handleStartDateChange(e.target.value)}
                         />
                     </div>
 
@@ -715,7 +1350,7 @@ const AppointmentRegistry: React.FC = () => {
                         <input
                             type="date"
                             value={endDate}
-                            onChange={e => setEndDate(e.target.value)}
+                            onChange={e => handleEndDateChange(e.target.value)}
                         />
                     </div>
 
@@ -760,13 +1395,126 @@ const AppointmentRegistry: React.FC = () => {
                             <option value="Fin de mes">📅 Fin de mes</option>
                         </select>
                     </div>
+
+                    <button
+                        type="button"
+                        className={`registry-refresh-btn ${hasRemoteUpdates ? 'has-updates' : ''}`}
+                        onClick={handleManualRefresh}
+                        disabled={isFetching}
+                        title={hasRemoteUpdates ? "Hay cambios recientes en la agenda. Haz clic para actualizar." : "Actualizar datos"}
+                    >
+                        <RefreshCw size={15} className={isFetching ? 'spin' : ''} />
+                        <span>{isFetching ? 'Actualizando...' : (hasRemoteUpdates ? 'Hay cambios' : 'Actualizar')}</span>
+                    </button>
                 </div>
             </Card>
+
+            {isRole('ADMIN') && selectedVisibleEntries.length > 0 && (
+                <div className="registry-bulk-bar">
+                    <div className="bulk-bar-left">
+                        <div className="bulk-count-pill">
+                            <CheckSquare size={15} />
+                            <span>
+                                {selectedVisibleEntries.length}{' '}
+                                {selectedVisibleEntries.length === 1 ? 'cita seleccionada' : 'citas seleccionadas'}
+                            </span>
+                        </div>
+                        <button
+                            type="button"
+                            className="bulk-clear-btn"
+                            onClick={clearSelection}
+                            disabled={isBulkProcessing}
+                            title="Quitar selección"
+                        >
+                            <X size={14} />
+                            <span>Limpiar</span>
+                        </button>
+                    </div>
+
+                    <div className="bulk-bar-actions">
+                        <div className="bulk-action-group">
+                            <select
+                                className="bulk-select"
+                                value={bulkStatusValue}
+                                onChange={(e) => setBulkStatusValue(e.target.value)}
+                                disabled={isBulkProcessing}
+                                aria-label="Cambiar estado en lote"
+                            >
+                                <option value="">Cambiar estado...</option>
+                                <option value="Programada">Programada</option>
+                                <option value="Finalizada">Finalizada</option>
+                                <option value="Cobrada">Cobrada</option>
+                                <option value="Ausente">Ausente</option>
+                                <option value="Cancelada">Cancelada</option>
+                            </select>
+                            <button
+                                type="button"
+                                className="bulk-apply-btn"
+                                onClick={handleBulkStatusApply}
+                                disabled={!bulkStatusValue || isBulkProcessing}
+                            >
+                                Aplicar
+                            </button>
+                        </div>
+
+                        <div className="bulk-action-group">
+                            <select
+                                className="bulk-select"
+                                value={bulkPaymentValue}
+                                onChange={(e) => setBulkPaymentValue(e.target.value)}
+                                disabled={isBulkProcessing}
+                                aria-label="Cambiar forma de pago en lote"
+                            >
+                                <option value="">Forma de pago...</option>
+                                <option value="Tarjeta">💳 Tarjeta</option>
+                                <option value="Efectivo">💵 Efectivo</option>
+                                <option value="Transferencia">🏦 Transferencia</option>
+                                <option value="TPV Virtual">🔗 TPV Virtual / Link</option>
+                                <option value="Fin de mes">📅 Fin de mes (Pendiente)</option>
+                                <option value="PENDIENTE">⚠️ Pendiente (Quitar cobro)</option>
+                            </select>
+                            <button
+                                type="button"
+                                className="bulk-apply-btn"
+                                onClick={handleBulkPaymentApply}
+                                disabled={!bulkPaymentValue || isBulkProcessing}
+                            >
+                                Aplicar
+                            </button>
+                        </div>
+
+                        <button
+                            type="button"
+                            className="bulk-cancel-btn"
+                            onClick={openBulkCancelModal}
+                            disabled={isBulkProcessing}
+                            title="Anular o eliminar las citas seleccionadas"
+                        >
+                            <Ban size={15} />
+                            <span>{isBulkProcessing ? 'Procesando...' : 'Cancelar / Anular'}</span>
+                        </button>
+                    </div>
+                </div>
+            )}
 
             <div className="registry-table-wrapper">
                 <table className="registry-table">
                     <thead>
                         <tr>
+                            {isRole('ADMIN') && (
+                                <th className="col-checkbox" style={{ width: '40px', minWidth: '40px', textAlign: 'center' }}>
+                                    <input
+                                        ref={selectAllCheckboxRef}
+                                        type="checkbox"
+                                        className="registry-checkbox"
+                                        checked={allVisibleSelected}
+                                        onChange={handleToggleSelectAll}
+                                        disabled={filteredAppointments.length === 0 || isBulkProcessing}
+                                        title={allVisibleSelected ? 'Deseleccionar todas las citas visibles' : 'Seleccionar todas las citas visibles'}
+                                        aria-label="Seleccionar todas las citas visibles"
+                                    />
+                                </th>
+                            )}
                             <th style={{ width: '120px', minWidth: '115px' }}>Fecha y Hora</th>
                             <th style={{ minWidth: '160px' }}>Paciente / Descripción</th>
                             <th style={{ minWidth: '125px' }}>Terapeuta</th>
@@ -778,17 +1526,17 @@ const AppointmentRegistry: React.FC = () => {
                             <th style={{ width: '90px', minWidth: '90px', textAlign: 'center' }}>Acciones</th>
                         </tr>
                     </thead>
-                    <tbody>
-                        {loading ? (
+                    <tbody className={isFetching && !initialLoading ? 'registry-tbody-fetching' : ''}>
+                        {initialLoading ? (
                             <tr>
-                                <td colSpan={9} className="text-center p-8">
+                                <td colSpan={isRole('ADMIN') ? 10 : 9} className="text-center p-8">
                                     <div className="loading-spinner-small"></div>
                                     <p className="mt-2 text-secondary">Cargando citas...</p>
                                 </td>
                             </tr>
                         ) : filteredAppointments.length === 0 ? (
                             <tr>
-                                <td colSpan={9} className="text-center p-12">
+                                <td colSpan={isRole('ADMIN') ? 10 : 9} className="text-center p-12">
                                     <div className="empty-state-icon">
                                         <Search size={48} />
                                     </div>
@@ -797,20 +1545,19 @@ const AppointmentRegistry: React.FC = () => {
                                 </td>
                             </tr>
                         ) : (
-                            filteredAppointments.map(({ appt, classification }) => {
+                            filteredAppointments.map(({ appt, classification }, rowIndex) => {
                                 const payInfo = getPaymentInfo(appt);
                                 const isReconciled = !!payInfo?.isReconciled;
                                 const isCancelled = appt.status === 'Cancelada' || classification.category === 'CANCELLED';
                                 const isOperational = classification.category === 'OPERATIONAL_BLOCK';
                                 const isAbsence = classification.category === 'ABSENCE_NOTICE';
                                 const isPossiblePatient = classification.category === 'POSSIBLE_PATIENT';
-                                const matchedPatient = fullPatients.find(p =>
-                                    (appt.patientId && p.id === appt.patientId) ||
-                                    `${p.firstName} ${p.lastName}`.trim().toLowerCase() === (appt.patientName || '').trim().toLowerCase()
-                                );
+                                const isRowSelected = selectedIds.has(appt.id);
+                                const matchedPatient = (appt.patientId ? patientsById.get(appt.patientId) : undefined)
+                                    || patientsByName.get((appt.patientName || '').trim().toLowerCase());
                                 const patientHasDiscount = hasActiveDiscount(matchedPatient);
-                                const matchedService = clinicalServices.find(s => s.id === appt.serviceId)
-                                    || clinicalServices.find(s => s.name.trim().toLowerCase() === (appt.type || '').trim().toLowerCase());
+                                const matchedService = (appt.serviceId ? servicesById.get(appt.serviceId) : undefined)
+                                    || servicesByName.get((appt.type || '').trim().toLowerCase());
                                 const discountCalc = (patientHasDiscount && matchedService)
                                     ? calculateDiscountedPrice(matchedService.price, matchedPatient, matchedService.id, matchedService.name)
                                     : null;
@@ -830,7 +1577,23 @@ const AppointmentRegistry: React.FC = () => {
                                 );
 
                                 return (
-                                <tr key={appt.id} className={isCancelled ? 'row-cancelled' : (isPossiblePatient ? 'row-possible-patient' : '')}>
+                                <tr key={appt.id} className={`${isCancelled ? 'row-cancelled' : (isPossiblePatient ? 'row-possible-patient' : '')} ${isRowSelected ? 'row-selected' : ''}`}>
+                                    {isRole('ADMIN') && (
+                                        <td className="col-checkbox" style={{ width: '40px', minWidth: '40px', textAlign: 'center' }}>
+                                            <input
+                                                type="checkbox"
+                                                className="registry-checkbox"
+                                                checked={isRowSelected}
+                                                onChange={() => {}}
+                                                onClick={(e) => {
+                                                    e.stopPropagation();
+                                                    handleToggleSelectRow(appt.id, rowIndex, e.shiftKey);
+                                                }}
+                                                disabled={isBulkProcessing}
+                                                aria-label={`Seleccionar cita de ${appt.patientName}`}
+                                            />
+                                        </td>
+                                    )}
                                     <td className="cell-datetime">
                                         <div className="date-main">{format(parseISO(appt.start), 'dd/MM/yyyy')}</div>
                                         <div className="time-sub">{format(parseISO(appt.start), 'HH:mm')} - {format(parseISO(appt.end), 'HH:mm')}</div>
@@ -1030,6 +1793,7 @@ const AppointmentRegistry: React.FC = () => {
                                                         {payInfo?.method === 'Tarjeta' && <CreditCard size={13} />}
                                                         {payInfo?.method === 'Efectivo' && <Wallet size={13} />}
                                                         {payInfo?.method === 'Transferencia' && <Send size={13} />}
+                                                        {payInfo?.method === 'TPV Virtual' && <LinkIcon size={13} />}
                                                         {payInfo?.method === 'Fin de mes' && <CalendarClock size={13} />}
                                                         <span>{payInfo?.method || 'Cotejado'}</span>
                                                         <span className="text-[10px] text-emerald-700 bg-emerald-100 px-1 py-0.5 rounded font-semibold ml-0.5">
@@ -1277,6 +2041,146 @@ const AppointmentRegistry: React.FC = () => {
                     </div>
                 </div>
             )}
+
+            {/* Modal de Confirmación de Anulación / Eliminación Masiva */}
+            {isBulkCancelModalOpen && selectedVisibleEntries.length > 0 && (() => {
+                const reconciledSelected = selectedVisibleEntries.filter(({ appt }) => getPaymentInfo(appt)?.isReconciled);
+                const actionableSelected = selectedVisibleEntries.filter(({ appt }) => !getPaymentInfo(appt)?.isReconciled);
+                const previewItems = actionableSelected.slice(0, 6);
+                const remainingCount = Math.max(0, actionableSelected.length - previewItems.length);
+
+                return (
+                    <div className="modal-overlay" onClick={() => !isBulkProcessing && setIsBulkCancelModalOpen(false)}>
+                        <div className="modal-content registry-bulk-modal" onClick={e => e.stopPropagation()}>
+                            <div className="modal-header">
+                                <div className="flex items-center gap-3">
+                                    <div className="header-icon badge-danger">
+                                        {bulkCancelMode === 'delete' ? <Trash2 size={20} /> : <Ban size={20} />}
+                                    </div>
+                                    <div>
+                                        <h3 className="m-0">Cancelar / Anular citas ({actionableSelected.length})</h3>
+                                        <span className="text-xs text-secondary">Acción masiva sobre citas seleccionadas</span>
+                                    </div>
+                                </div>
+                                <button
+                                    className="btn-icon-round"
+                                    onClick={() => !isBulkProcessing && setIsBulkCancelModalOpen(false)}
+                                    disabled={isBulkProcessing}
+                                >
+                                    <X size={20} />
+                                </button>
+                            </div>
+
+                            <div className="bulk-modal-body">
+                                {reconciledSelected.length > 0 && (
+                                    <div className="bulk-warning-box">
+                                        <Lock size={15} className="flex-shrink-0" />
+                                        <span>
+                                            <strong>{reconciledSelected.length}</strong>{' '}
+                                            {reconciledSelected.length === 1 ? 'cita ya está cotejada' : 'citas ya están cotejadas'} y se omitirán automáticamente para proteger la conciliación.
+                                        </span>
+                                    </div>
+                                )}
+
+                                <div className="bulk-mode-selector">
+                                    <label className={`bulk-mode-option ${bulkCancelMode === 'cancel' ? 'active' : ''}`}>
+                                        <input
+                                            type="radio"
+                                            name="bulkCancelMode"
+                                            checked={bulkCancelMode === 'cancel'}
+                                            onChange={() => setBulkCancelMode('cancel')}
+                                            disabled={isBulkProcessing}
+                                        />
+                                        <div>
+                                            <div className="font-bold text-sm text-slate-800">Anular citas (Recomendado)</div>
+                                            <div className="text-xs text-slate-500">
+                                                Marca las citas como <strong>Cancelada</strong>, elimina sus cobros no cotejados y mantiene el registro histórico.
+                                            </div>
+                                        </div>
+                                    </label>
+
+                                    <label className={`bulk-mode-option danger ${bulkCancelMode === 'delete' ? 'active' : ''}`}>
+                                        <input
+                                            type="radio"
+                                            name="bulkCancelMode"
+                                            checked={bulkCancelMode === 'delete'}
+                                            onChange={() => setBulkCancelMode('delete')}
+                                            disabled={isBulkProcessing}
+                                        />
+                                        <div>
+                                            <div className="font-bold text-sm text-red-700">Eliminar definitivamente (Error de gestión)</div>
+                                            <div className="text-xs text-slate-500">
+                                                Borra por completo las citas y sus cobros no cotejados de la base de datos. No se puede deshacer.
+                                            </div>
+                                        </div>
+                                    </label>
+                                </div>
+
+                                {bulkCancelMode === 'cancel' && (
+                                    <div className="bulk-reason-field">
+                                        <label htmlFor="bulk-cancel-reason">Motivo de anulación (opcional)</label>
+                                        <input
+                                            id="bulk-cancel-reason"
+                                            type="text"
+                                            value={bulkCancelReason}
+                                            onChange={e => setBulkCancelReason(e.target.value)}
+                                            placeholder="Ej. Festivo, aviso del paciente (>24h), cambio de horario..."
+                                            disabled={isBulkProcessing}
+                                        />
+                                    </div>
+                                )}
+
+                                {actionableSelected.length > 0 && (
+                                    <div className="bulk-preview-list">
+                                        <div className="bulk-preview-title">Citas afectadas ({actionableSelected.length}):</div>
+                                        <ul>
+                                            {previewItems.map(({ appt }) => (
+                                                <li key={appt.id}>
+                                                    <span className="font-semibold text-slate-800">{appt.patientName}</span>
+                                                    <span className="text-slate-500 text-xs">
+                                                        {format(parseISO(appt.start), 'dd/MM/yyyy HH:mm')} · {appt.therapistName}
+                                                    </span>
+                                                </li>
+                                            ))}
+                                            {remainingCount > 0 && (
+                                                <li className="text-xs text-slate-500 italic">
+                                                    ... y {remainingCount} {remainingCount === 1 ? 'cita más' : 'citas más'}
+                                                </li>
+                                            )}
+                                        </ul>
+                                    </div>
+                                )}
+                            </div>
+
+                            <div className="modal-footer">
+                                <button
+                                    type="button"
+                                    className="btn-secondary"
+                                    onClick={() => setIsBulkCancelModalOpen(false)}
+                                    disabled={isBulkProcessing}
+                                >
+                                    Volver
+                                </button>
+                                <button
+                                    type="button"
+                                    className="bulk-confirm-danger-btn"
+                                    onClick={handleBulkCancelConfirm}
+                                    disabled={isBulkProcessing || actionableSelected.length === 0}
+                                >
+                                    {bulkCancelMode === 'delete' ? <Trash2 size={15} /> : <Ban size={15} />}
+                                    <span>
+                                        {isBulkProcessing
+                                            ? 'Procesando...'
+                                            : bulkCancelMode === 'delete'
+                                                ? `Eliminar ${actionableSelected.length} ${actionableSelected.length === 1 ? 'cita' : 'citas'}`
+                                                : `Anular ${actionableSelected.length} ${actionableSelected.length === 1 ? 'cita' : 'citas'}`}
+                                    </span>
+                                </button>
+                            </div>
+                        </div>
+                    </div>
+                );
+            })()}
         </div>
     );
 };

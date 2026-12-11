@@ -89,6 +89,33 @@ export const getPatients = async (): Promise<Patient[]> => {
     return (data ?? []).map(mapPatient);
 };
 
+export type RegistryPatientSummary = Pick<
+    Patient,
+    'id' | 'firstName' | 'lastName' | 'discountType' | 'discountValue' | 'discountReason' | 'discountExcludedServiceIds'
+>;
+
+export const getPatientsForRegistry = async (): Promise<RegistryPatientSummary[]> => {
+    const { data, error } = await supabase
+        .from('patients')
+        .select('id, first_name, last_name, discount_type, discount_value, discount_reason, discount_excluded_service_ids')
+        .order('first_name', { ascending: true });
+
+    if (error) {
+        console.error("[Persistence] Error fetching lightweight patients list:", error);
+        throw error;
+    }
+
+    return (data ?? []).map((row: any) => ({
+        id: row.id,
+        firstName: (row.first_name || '').replace(/\s+/g, ' ').trim(),
+        lastName: (row.last_name || '').replace(/\s+/g, ' ').trim(),
+        discountType: row.discount_type ?? null,
+        discountValue: row.discount_value !== null && row.discount_value !== undefined ? Number(row.discount_value) : null,
+        discountReason: row.discount_reason ?? null,
+        discountExcludedServiceIds: Array.isArray(row.discount_excluded_service_ids) ? row.discount_excluded_service_ids : [],
+    }));
+};
+
 export const getPatientById = async (id: string): Promise<Patient | undefined> => {
     const { data, error } = await supabase
         .from('patients')

@@ -305,14 +305,27 @@ export const updateAppointment = async (appointment: Appointment): Promise<Appoi
                 txUpdatePayload.amount = Number(updated.price);
             }
 
-            // 2. Sync category (type of session), preserving Saldo a favor tag
+            // 2. Sync category (type of session), preserving Saldo a favor and TPV Virtual fallback tags
             if (updated.type) {
-                const isSaldo = (existingTx.category || '').includes('[Saldo a favor]') ||
+                const rawCat = existingTx.category || '';
+                const isSaldo = rawCat.includes('[Saldo a favor]') ||
                     existingTx.method === 'Saldo a favor' ||
                     (!existingTx.method && existingTx.status === 'Pagado');
-                const cleanExistingCat = (existingTx.category || '').replace(/^\[Saldo a favor\]\s*/, '').trim();
+                const hasTpvTag = rawCat.includes('[TPV Virtual]') ||
+                    rawCat.includes('[Enlace WhatsApp / Paygold]');
+                const cleanExistingCat = rawCat
+                    .replace(/^\[Saldo a favor\]\s*/, '')
+                    .replace(/^\[TPV Virtual\]\s*/, '')
+                    .replace(/^\[Enlace WhatsApp \/ Paygold\]\s*/, '')
+                    .trim();
                 if (updated.type !== cleanExistingCat) {
-                    txUpdatePayload.category = isSaldo ? `[Saldo a favor] ${updated.type}` : updated.type;
+                    if (isSaldo) {
+                        txUpdatePayload.category = `[Saldo a favor] ${updated.type}`;
+                    } else if (hasTpvTag) {
+                        txUpdatePayload.category = `[TPV Virtual] ${updated.type}`;
+                    } else {
+                        txUpdatePayload.category = updated.type;
+                    }
                 }
             }
 

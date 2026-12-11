@@ -114,6 +114,51 @@ export const getTransactions = async (therapistName?: string): Promise<Transacti
     return allRows.map(mapTransaction);
 };
 
+export const getTransactionsByAppointmentIds = async (appointmentIds: string[]): Promise<Transaction[]> => {
+    const uniqueIds = Array.from(new Set(appointmentIds.filter(Boolean)));
+    if (uniqueIds.length === 0) return [];
+
+    const CHUNK_SIZE = 150;
+    const chunks: string[][] = [];
+    for (let i = 0; i < uniqueIds.length; i += CHUNK_SIZE) {
+        chunks.push(uniqueIds.slice(i, i + CHUNK_SIZE));
+    }
+
+    const results = await Promise.all(
+        chunks.map(async (chunk) => {
+            const { data, error } = await supabase
+                .from('transactions')
+                .select('*')
+                .in('appointment_id', chunk)
+                .order('date', { ascending: false });
+            if (error) throw error;
+            return data ?? [];
+        })
+    );
+
+    return results.flat().map(mapTransaction);
+};
+
+export const getCreditAndSaldoTransactions = async (): Promise<Transaction[]> => {
+    const { data, error } = await supabase
+        .from('transactions')
+        .select('*')
+        .eq('status', 'Pagado')
+        .or('method.is.null,category.ilike.%Saldo a favor%,category.ilike.%ingreso beca%,category.ilike.%anticipo%,category.ilike.%bono%,category.ilike.beca')
+        .order('date', { ascending: false });
+
+    if (error) throw error;
+    return (data ?? []).map(mapTransaction);
+};
+
+const stripMethodCategoryTags = (rawCategory?: string | null): string => {
+    return (rawCategory || '')
+        .replace(/^\[Saldo a favor\]\s*/, '')
+        .replace(/^\[TPV Virtual\]\s*/, '')
+        .replace(/^\[Enlace WhatsApp \/ Paygold\]\s*/, '')
+        .trim();
+};
+
 export const recordPayment = async (
     transactionId: string,
     method: PaymentMethod,
@@ -124,61 +169,59 @@ export const recordPayment = async (
     const isTpvVirtual = method === 'TPV Virtual';
     const effectivePaymentDate = isFinDeMes ? null : (paymentDate || new Date().toISOString());
 
-    let categoryToUpdate: string | undefined = undefined;
-    if (isSaldo || isTpvVirtual) {
-        try {
-            const { data: existing } = await supabase
-                .from('transactions')
-                .select('category')
-                .eq('id', transactionId)
-                .maybeSingle();
-            const rawCat = existing?.category || 'Terapia';
-            const baseCat = rawCat
-                .replace(/^\[Saldo a favor\]\s*/, '')
-                .replace(/^\[TPV Virtual\]\s*/, '')
-                .replace(/^\[Enlace WhatsApp \/ Paygold\]\s*/, '')
-                .trim();
-            if (isSaldo) {
-                categoryToUpdate = `[Saldo a favor] ${baseCat || 'Terapia'}`.trim();
-            } else if (isTpvVirtual) {
-                categoryToUpdate = `[TPV Virtual] ${baseCat || 'Terapia'}`.trim();
-            }
-        } catch (_) {}
-    }
+    let cleanBaseCategory: string | undefined = undefined;
+    try {
+        const { data: existing } = await supabase
+            .from('transactions')
+            .select('category')
+            .eq('id', transactionId)
+            .maybeSingle();
+        if (existing) {
+            cleanBaseCategory = stripMethodCategoryTags(existing.category) || 'Terapia';
+        }
+    } catch (_) {}
 
     const payload: any = {
         status: isFinDeMes ? 'Pendiente' : 'Pagado',
         method: isSaldo ? null : method,
         payment_date: effectivePaymentDate
     };
-    if (categoryToUpdate && isSaldo) payload.category = categoryToUpdate;
+    if (cleanBaseCategory !== undefined) {
+        payload.category = isSaldo ? `[Saldo a favor] ${cleanBaseCategory}` : cleanBaseCategory;
+    }
 
     // Try primary update with payment_date
+    let primaryError: any = null;
     try {
         const { error } = await supabase
             .from('transactions')
             .update(payload)
             .eq('id', transactionId);
         if (!error) return true;
-    } catch (_) {}
+        primaryError = error;
+    } catch (err) {
+        primaryError = err;
+    }
 
-    // Fallback if payment_date column doesn't exist yet
-    try {
-        const fallbackPayload = { ...payload };
-        delete fallbackPayload.payment_date;
-        const { error: fallbackError } = await supabase
-            .from('transactions')
-            .update(fallbackPayload)
-            .eq('id', transactionId);
-        if (!fallbackError) return true;
-    } catch (_) {}
+    // Fallback if payment_date column doesn't exist yet (skip if enum error on TPV Virtual)
+    if (!(isTpvVirtual && primaryError?.code === '22P02')) {
+        try {
+            const fallbackPayload = { ...payload };
+            delete fallbackPayload.payment_date;
+            const { error: fallbackError } = await supabase
+                .from('transactions')
+                .update(fallbackPayload)
+                .eq('id', transactionId);
+            if (!fallbackError) return true;
+        } catch (_) {}
+    }
 
     // Fallback if DB enum does not yet contain 'TPV Virtual': store as 'Tarjeta' with [TPV Virtual] category prefix
     if (isTpvVirtual) {
         const tpvFallback: any = {
             status: 'Pagado',
             method: 'Tarjeta',
-            category: categoryToUpdate || '[TPV Virtual] Terapia',
+            category: `[TPV Virtual] ${cleanBaseCategory || 'Terapia'}`.trim(),
             payment_date: effectivePaymentDate
         };
         try {
@@ -215,15 +258,8 @@ export const updateTransaction = async (transaction: Transaction): Promise<boole
         ? (transaction.paymentDate || transaction.date || new Date().toISOString())
         : null;
 
-    let effectiveCategory = transaction.category;
-    if (isSaldo) {
-        const base = (transaction.category || 'Terapia')
-            .replace(/^\[Saldo a favor\]\s*/, '')
-            .replace(/^\[TPV Virtual\]\s*/, '')
-            .replace(/^\[Enlace WhatsApp \/ Paygold\]\s*/, '')
-            .trim();
-        effectiveCategory = `[Saldo a favor] ${base || 'Terapia'}`.trim();
-    }
+    const cleanCategory = stripMethodCategoryTags(transaction.category) || 'Terapia';
+    const effectiveCategory = isSaldo ? `[Saldo a favor] ${cleanCategory}` : cleanCategory;
 
     const basePayload: any = {
         appointment_id: transaction.appointmentId || null,
@@ -239,6 +275,7 @@ export const updateTransaction = async (transaction: Transaction): Promise<boole
         is_reconciled: transaction.isReconciled ?? false,
     };
 
+    let primaryError: any = null;
     try {
         const { error } = await supabase
             .from('transactions')
@@ -253,33 +290,33 @@ export const updateTransaction = async (transaction: Transaction): Promise<boole
             }
             return true;
         }
-    } catch (_) {}
+        primaryError = error;
+    } catch (err) {
+        primaryError = err;
+    }
 
-    // Fallback without payment_date
-    try {
-        const { error } = await supabase
-            .from('transactions')
-            .update(basePayload)
-            .eq('id', transaction.id);
-        if (!error) {
-            if (transaction.appointmentId) {
-                await supabase
-                    .from('appointments')
-                    .update({ price: transaction.amount })
-                    .eq('id', transaction.appointmentId);
+    // Fallback without payment_date (skip if enum error on TPV Virtual)
+    if (!(isTpvVirtual && primaryError?.code === '22P02')) {
+        try {
+            const { error } = await supabase
+                .from('transactions')
+                .update(basePayload)
+                .eq('id', transaction.id);
+            if (!error) {
+                if (transaction.appointmentId) {
+                    await supabase
+                        .from('appointments')
+                        .update({ price: transaction.amount })
+                        .eq('id', transaction.appointmentId);
+                }
+                return true;
             }
-            return true;
-        }
-    } catch (_) {}
+        } catch (_) {}
+    }
 
     // Fallback if DB enum does not yet contain 'TPV Virtual': store as 'Tarjeta' with [TPV Virtual] category prefix
     if (isTpvVirtual) {
-        const base = (transaction.category || 'Terapia')
-            .replace(/^\[Saldo a favor\]\s*/, '')
-            .replace(/^\[TPV Virtual\]\s*/, '')
-            .replace(/^\[Enlace WhatsApp \/ Paygold\]\s*/, '')
-            .trim();
-        const fallbackCat = `[TPV Virtual] ${base || 'Terapia'}`.trim();
+        const fallbackCat = `[TPV Virtual] ${cleanCategory}`.trim();
         const tpvPayload = {
             ...basePayload,
             method: 'Tarjeta',
@@ -351,15 +388,8 @@ export const createTransaction = async (
             ? (transaction.paymentDate || new Date().toISOString())
             : null;
 
-        let effectiveCategory = transaction.category;
-        if (isSaldo) {
-            const base = (transaction.category || 'Terapia')
-                .replace(/^\[Saldo a favor\]\s*/, '')
-                .replace(/^\[TPV Virtual\]\s*/, '')
-                .replace(/^\[Enlace WhatsApp \/ Paygold\]\s*/, '')
-                .trim();
-            effectiveCategory = `[Saldo a favor] ${base || 'Terapia'}`.trim();
-        }
+        const cleanCategory = stripMethodCategoryTags(transaction.category) || 'Terapia';
+        const effectiveCategory = isSaldo ? `[Saldo a favor] ${cleanCategory}` : cleanCategory;
 
         // 1. If appointmentId is provided, check if a transaction already exists for it in DB
         if (transaction.appointmentId) {
@@ -372,6 +402,7 @@ export const createTransaction = async (
             if (existing) {
                 console.warn(`[createTransaction] Transaction already exists for appointment ${transaction.appointmentId}. Updating instead of creating duplicate.`);
                 
+                let existingUpdateErr: any = null;
                 try {
                     const { data: updated, error: updateError } = await supabase
                         .from('transactions')
@@ -390,51 +421,66 @@ export const createTransaction = async (
                         .select()
                         .single();
                     if (!updateError && updated) return mapTransaction(updated);
-                } catch (_) {}
+                    existingUpdateErr = updateError;
+                } catch (err) {
+                    existingUpdateErr = err;
+                }
 
-                try {
-                    const { data: updatedFallback, error: fallbackError } = await supabase
-                        .from('transactions')
-                        .update({
-                            patient_id: transaction.patientId,
-                            patient_name: transaction.patientName,
-                            therapist_name: transaction.therapistName,
-                            amount: transaction.amount,
-                            date: transaction.date,
-                            status: transaction.status,
-                            method: isSaldo ? null : (transaction.method ?? null),
-                            category: effectiveCategory,
-                        })
-                        .eq('id', existing.id)
-                        .select()
-                        .single();
-                    if (!fallbackError && updatedFallback) return mapTransaction(updatedFallback);
-                } catch (_) {}
+                if (!(isTpvVirtual && existingUpdateErr?.code === '22P02')) {
+                    try {
+                        const { data: updatedFallback, error: fallbackError } = await supabase
+                            .from('transactions')
+                            .update({
+                                patient_id: transaction.patientId,
+                                patient_name: transaction.patientName,
+                                therapist_name: transaction.therapistName,
+                                amount: transaction.amount,
+                                date: transaction.date,
+                                status: transaction.status,
+                                method: isSaldo ? null : (transaction.method ?? null),
+                                category: effectiveCategory,
+                            })
+                            .eq('id', existing.id)
+                            .select()
+                            .single();
+                        if (!fallbackError && updatedFallback) return mapTransaction(updatedFallback);
+                    } catch (_) {}
+                }
 
                 if (isTpvVirtual) {
-                    const base = (transaction.category || 'Terapia')
-                        .replace(/^\[Saldo a favor\]\s*/, '')
-                        .replace(/^\[TPV Virtual\]\s*/, '')
-                        .replace(/^\[Enlace WhatsApp \/ Paygold\]\s*/, '')
-                        .trim();
-                    const { data: updatedTpv, error: tpvErr } = await supabase
+                    const tpvUpdatePayload: any = {
+                        patient_id: transaction.patientId,
+                        patient_name: transaction.patientName,
+                        therapist_name: transaction.therapistName,
+                        amount: transaction.amount,
+                        date: transaction.date,
+                        payment_date: effectivePaymentDate,
+                        status: transaction.status,
+                        method: 'Tarjeta',
+                        category: `[TPV Virtual] ${cleanCategory}`.trim(),
+                    };
+                    try {
+                        const { data: updatedTpv, error: tpvErr } = await supabase
+                            .from('transactions')
+                            .update(tpvUpdatePayload)
+                            .eq('id', existing.id)
+                            .select()
+                            .single();
+                        if (!tpvErr && updatedTpv) return mapTransaction(updatedTpv);
+                    } catch (_) {}
+
+                    delete tpvUpdatePayload.payment_date;
+                    const { data: updatedTpvNoDate, error: tpvNoDateErr } = await supabase
                         .from('transactions')
-                        .update({
-                            patient_id: transaction.patientId,
-                            patient_name: transaction.patientName,
-                            therapist_name: transaction.therapistName,
-                            amount: transaction.amount,
-                            date: transaction.date,
-                            payment_date: effectivePaymentDate,
-                            status: transaction.status,
-                            method: 'Tarjeta',
-                            category: `[TPV Virtual] ${base || 'Terapia'}`.trim(),
-                        })
+                        .update(tpvUpdatePayload)
                         .eq('id', existing.id)
                         .select()
                         .single();
-                    if (!tpvErr && updatedTpv) return mapTransaction(updatedTpv);
+                    if (tpvNoDateErr) throw tpvNoDateErr;
+                    if (updatedTpvNoDate) return mapTransaction(updatedTpvNoDate);
                 }
+
+                if (existingUpdateErr) throw existingUpdateErr;
             }
         }
 

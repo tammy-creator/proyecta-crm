@@ -23,6 +23,7 @@ import {
     Tooltip
 } from 'recharts';
 import { type AcademicYearData } from './types';
+import TherapyCostStudy from './TherapyCostStudy';
 
 interface Props {
     yearData: AcademicYearData;
@@ -347,7 +348,8 @@ export const AcademicYearView: React.FC<Props> = ({
                                 <th style={{ padding: '12px 14px', color: '#64748b', fontWeight: 700, textAlign: 'right' }}>Neto Banco</th>
                                 <th style={{ padding: '12px 14px', color: '#64748b', fontWeight: 700, textAlign: 'right' }}>Cobros CRM</th>
                                 <th style={{ padding: '12px 14px', color: '#64748b', fontWeight: 700, textAlign: 'right' }}>Pte. CRM</th>
-                                <th style={{ padding: '12px 14px', color: '#64748b', fontWeight: 700, textAlign: 'center' }}>Sesiones</th>
+                                <th style={{ padding: '12px 14px', color: '#64748b', fontWeight: 700, textAlign: 'center' }}>Sesiones / h</th>
+                                <th style={{ padding: '12px 14px', color: '#64748b', fontWeight: 700, textAlign: 'right' }}>Coste / Hora</th>
                                 <th style={{ padding: '12px 14px', color: '#64748b', fontWeight: 700, textAlign: 'center' }}>Acción</th>
                             </tr>
                         </thead>
@@ -417,7 +419,17 @@ export const AcademicYearView: React.FC<Props> = ({
                                         {m.crmPending > 0 ? formatCurrency(m.crmPending) : '0 €'}
                                     </td>
                                     <td style={{ padding: '12px 14px', textAlign: 'center', color: '#64748b', fontWeight: 600 }}>
-                                        {m.sessionsCount}
+                                        {m.billableSessions > 0 ? `${m.billableSessions} (${m.billableHours}h)` : m.sessionsCount}
+                                    </td>
+                                    <td style={{
+                                        padding: '12px 14px',
+                                        textAlign: 'right',
+                                        fontWeight: 800,
+                                        color: m.costPerHour > 0
+                                            ? (m.costPerHour > 40 ? '#dc2626' : (m.costPerHour > 34 ? '#d97706' : '#059669'))
+                                            : '#94a3b8'
+                                    }}>
+                                        {m.costPerHour > 0 ? formatCurrency(m.costPerHour) : '—'}
                                     </td>
                                     <td style={{ padding: '12px 14px', textAlign: 'center' }}>
                                         <button
@@ -445,6 +457,14 @@ export const AcademicYearView: React.FC<Props> = ({
                     </table>
                 </div>
             </div>
+
+            {/* Estudio de Coste por Hora de Terapia & Simulador Tarifa Enero */}
+            {yearData.therapyCostStudy && (
+                <TherapyCostStudy
+                    study={yearData.therapyCostStudy}
+                    startYear={startYear}
+                />
+            )}
 
             {/* Diagnóstico Estratégico y Estacionalidad del Curso (IA) */}
             <div style={{

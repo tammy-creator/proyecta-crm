@@ -350,7 +350,7 @@ const AnalyticsDashboard: React.FC = () => {
                                 transition: 'all 0.15s'
                             }}
                         >
-                            <GraduationCap size={15} /> Curso ({academicStartYear} - {academicStartYear + 1})
+                            <GraduationCap size={15} /> Evolución / Curso ({academicStartYear} - {academicStartYear + 1})
                         </button>
                     </div>
 

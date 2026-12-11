@@ -231,6 +231,70 @@ export interface AcademicYearMonth {
     crmBilled: number;
     sessionsCount: number;
     marginPercent: number;
+    // Métricas clínicas reales para cálculo de coste por hora de terapia
+    billableSessions: number;         // Citas clínicas facturables (>0€)
+    billableHours: number;            // Horas reales de terapia facturables (60 min)
+    standard40Sessions: number;       // Sesiones a tarifa habitual de 40€
+    discountedStandardSessions: number; // Sesiones con descuento sobre tarifa 40€ (32€-39.99€)
+    costPerHour: number;              // Gastos Banco / Horas facturables (si hay extracto)
+    costPerSession: number;           // Gastos Banco / Sesiones facturables (si hay extracto)
+    avgRevenuePerHour: number;        // Facturado CRM / Horas facturables
+    taxExpense: number;               // Impuestos AEAT (Mod. 111/115) pagados ese mes
+    payrollAndSsExpense: number;      // Nóminas + Seguridad Social del mes
+}
+
+export interface CostBlockBreakdown {
+    id: string;
+    label: string;
+    totalAmount: number;
+    monthlyAverage: number;
+    costPerHour: number;
+    percentageOfCost: number;
+    percentageOf40: number;
+    color: string;
+    description: string;
+}
+
+export interface TherapyCostStudyData {
+    standardRate: number;                 // Tarifa habitual de referencia (40€)
+    monthsAnalyzed: number;               // Nº de meses con extracto bancario y actividad clínica
+    analyzedMonthLabels: string[];        // Ej: ["Sep 26", "Oct 26", "Nov 26"]
+    totalExpensesAnalyzed: number;        // Suma real de gastos bancarios de los meses analizados
+    avgMonthlyExpenses: number;           // Gasto medio mensual real
+    totalBillableHours: number;           // Suma de horas clínicas facturables en esos meses
+    avgMonthlyBillableHours: number;      // Media de horas clínicas facturables/mes
+    totalBillableSessions: number;        // Suma de sesiones clínicas facturables en esos meses
+    avgMonthlyBillableSessions: number;   // Media de sesiones facturables/mes
+    avgMonthlyStandard40Sessions: number; // Media mensual de sesiones exactas a 40€
+    avgMonthlyDiscountedSessions: number; // Media mensual de sesiones con descuento sobre 40€ (32€-39.99€)
+    standard40SharePercent: number;       // % que representan las sesiones de 40€ (+ descuentos) sobre el total
+    costPerHour: number;                  // Coste real por hora de terapia (60 min)
+    costPerSession: number;               // Coste real por sesión clínica media
+    avgRevenuePerHour: number;            // Ingreso medio real CRM por hora (incluye valoraciones 70€, pautas 60€, etc.)
+    marginPerHourAt40: number;            // 40€ - costPerHour
+    marginPercentAt40: number;            // (40€ - costPerHour) / 40€ * 100
+    marginPerSessionAt40: number;         // 40€ - costPerSession
+    marginPercentSessionAt40: number;     // (40€ - costPerSession) / 40€ * 100
+    breakEvenHoursAt40: number;           // Horas/mes necesarias a 40€ solo para cubrir costes
+    safetyMarginPercent: number;          // Margen de seguridad sobre horas actuales vs break-even
+    hasQuarterlyTaxesInSample: boolean;   // Si los meses analizados ya incluyen liquidación trimestral de IRPF/AEAT
+    totalTaxesInSample: number;           // Total impuestos AEAT detectados en los meses analizados
+    capitalInjectionsDetected: number;    // Aportaciones de socios detectadas en ingresos bancarios (no operativos)
+    breakdown: CostBlockBreakdown[];      // Desglose por bloques de coste por hora
+    monthlySeries: {
+        monthKey: string;
+        shortLabel: string;
+        monthLabel: string;
+        bankExpenses: number;
+        billableHours: number;
+        billableSessions: number;
+        standard40Sessions: number;
+        costPerHour: number;
+        costPerSession: number;
+        marginAt40: number;
+        taxExpense: number;
+        payrollAndSsExpense: number;
+    }[];
 }
 
 export interface AcademicYearData {
@@ -253,5 +317,6 @@ export interface AcademicYearData {
         averageMonthlyNet: number;
         activeMonthsWithData: number;
     };
+    therapyCostStudy: TherapyCostStudyData;
 }
 

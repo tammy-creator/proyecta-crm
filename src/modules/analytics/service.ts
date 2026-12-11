@@ -1,7 +1,7 @@
 import { startOfMonth, endOfMonth, format } from 'date-fns';
 import { es } from 'date-fns/locale';
 import { getAppointments } from '../calendar/service';
-import { getTransactions } from '../billing/service';
+import { getTransactions, isNonClinicalSession } from '../billing/service';
 import { getTherapists } from '../therapists/service';
 import { getAllAttendance } from '../workforce/service';
 import { 
@@ -12,6 +12,8 @@ import {
     type AcademicYearMonth, 
     type MonthlyStatementData, 
     type FinancialCategory, 
+    type CostBlockBreakdown,
+    type TherapyCostStudyData,
     FINANCIAL_CATEGORIES 
 } from './types';
 import { getStatementForMonth, fetchAllStatementsFromCloud } from './bankStatementStorage';
@@ -271,7 +273,13 @@ export const getAcademicYearData = async (startYear: number = 2026): Promise<Aca
     // Sincronizar todos los extractos bancarios desde la nube para asegurar que todos los usuarios (Ruth, etc.) tengan los datos actualizados
     await fetchAllStatementsFromCloud(startYear).catch(() => {});
 
-    const transactions = await getTransactions().catch(() => []);
+    const yearStart = new Date(startYear, 8, 1, 0, 0, 0);        // 1 Sep startYear
+    const yearEnd = endOfMonth(new Date(startYear + 1, 8, 1));  // 30 Sep startYear+1
+
+    const [transactions, yearAppointments] = await Promise.all([
+        getTransactions().catch(() => []),
+        getAppointments(yearStart, yearEnd).catch(() => [])
+    ]);
 
     // Crear array de los 13 meses del ciclo escolar: Sep Y1 -> Sep Y2
     const monthConfigs: { year: number; monthIndex: number }[] = [
@@ -290,6 +298,13 @@ export const getAcademicYearData = async (startYear: number = 2026): Promise<Aca
         { year: startYear + 1, monthIndex: 8 }, // Sep (cierre del ciclo)
     ];
 
+    // Acumuladores globales por categoría de gasto para el estudio de coste/hora
+    const expensesByCategoryAnalyzed: Record<FinancialCategory, number> = {} as Record<FinancialCategory, number>;
+    (Object.keys(FINANCIAL_CATEGORIES) as FinancialCategory[]).forEach(cat => {
+        expensesByCategoryAnalyzed[cat] = 0;
+    });
+    let capitalInjectionsDetected = 0;
+
     const months: AcademicYearMonth[] = monthConfigs.map(({ year, monthIndex }) => {
         const d = new Date(year, monthIndex, 1);
         const monthKey = format(d, 'yyyy-MM');
@@ -304,6 +319,11 @@ export const getAcademicYearData = async (startYear: number = 2026): Promise<Aca
         const bankNet = stmt ? stmt.netResult : 0;
         const marginPercent = stmt ? stmt.realMargin : 0;
 
+        const taxExpense = stmt ? Math.round((stmt.expensesByCategory?.IMPUESTOS_TASAS || 0) * 100) / 100 : 0;
+        const payrollAndSsExpense = stmt
+            ? Math.round(((stmt.expensesByCategory?.NOMINAS_EQUIPO || 0) + (stmt.expensesByCategory?.SEGURIDAD_SOCIAL || 0)) * 100) / 100
+            : 0;
+
         // CRM Transacciones del mes
         const start = startOfMonth(d);
         const end = endOfMonth(d);
@@ -317,6 +337,75 @@ export const getAcademicYearData = async (startYear: number = 2026): Promise<Aca
         const crmBilled = Math.round((crmCollected + crmPending) * 100) / 100;
         const sessionsCount = mTrans.length;
 
+        // Citas clínicas facturables y horas reales de terapia en este mes
+        const mAppts = yearAppointments.filter(a => {
+            const ad = new Date(a.start);
+            return ad >= start && ad <= end;
+        });
+
+        let billableSessions = 0;
+        let billableMinutes = 0;
+        let standard40Sessions = 0;
+        let discountedStandardSessions = 0;
+
+        mAppts.forEach(a => {
+            if (a.status === 'Ausente' || isNonClinicalSession(a.patientName, a.type, a.status)) return;
+            const price = Number(a.price) || 0;
+            if (price <= 0) return;
+
+            billableSessions++;
+            let mins = 45;
+            if (a.start && a.end) {
+                const diff = (new Date(a.end).getTime() - new Date(a.start).getTime()) / 60000;
+                if (diff > 0 && diff < 300) mins = diff;
+            }
+            billableMinutes += mins;
+
+            if (Math.abs(price - 40) < 0.01) {
+                standard40Sessions++;
+            } else if (price >= 32 && price < 40) {
+                // Tarifa habitual 40€ con descuento aplicado (ej. 10% = 36€, 35€, 38€)
+                discountedStandardSessions++;
+            }
+        });
+
+        // Fallback seguro si no hubiera citas cargadas pero sí transacciones de sesiones
+        if (billableSessions === 0 && mTrans.length > 0) {
+            mTrans.forEach(t => {
+                const amt = Number(t.amount) || 0;
+                const cat = (t.category || '').toLowerCase();
+                const isCredit = cat.includes('beca') || cat.includes('anticipo') || cat.includes('bono') || (!t.appointmentId && amt >= 100);
+                if (isCredit || amt <= 0) return;
+                billableSessions++;
+                billableMinutes += 55;
+                if (Math.abs(amt - 40) < 0.01) standard40Sessions++;
+                else if (amt >= 32 && amt < 40) discountedStandardSessions++;
+            });
+        }
+
+        const billableHours = Math.round((billableMinutes / 60) * 10) / 10;
+        const costPerHour = hasBankStatement && billableHours > 0
+            ? Math.round((bankExpenses / billableHours) * 100) / 100
+            : 0;
+        const costPerSession = hasBankStatement && billableSessions > 0
+            ? Math.round((bankExpenses / billableSessions) * 100) / 100
+            : 0;
+        const avgRevenuePerHour = billableHours > 0
+            ? Math.round((crmBilled / billableHours) * 100) / 100
+            : 0;
+
+        // Si el mes tiene extracto y actividad clínica, sumar al estudio de costes
+        if (hasBankStatement && stmt && billableHours > 0) {
+            (Object.keys(FINANCIAL_CATEGORIES) as FinancialCategory[]).forEach(cat => {
+                expensesByCategoryAnalyzed[cat] = (expensesByCategoryAnalyzed[cat] || 0) + (stmt.expensesByCategory?.[cat] || 0);
+            });
+            stmt.movements.forEach(mov => {
+                if (mov.amount > 0 && (mov.concept || '').toUpperCase().includes('APORTACION')) {
+                    capitalInjectionsDetected += mov.amount;
+                }
+            });
+        }
+
         return {
             monthKey,
             monthLabel: monthLabel.charAt(0).toUpperCase() + monthLabel.slice(1),
@@ -329,7 +418,16 @@ export const getAcademicYearData = async (startYear: number = 2026): Promise<Aca
             crmPending,
             crmBilled,
             sessionsCount,
-            marginPercent
+            marginPercent,
+            billableSessions,
+            billableHours,
+            standard40Sessions,
+            discountedStandardSessions,
+            costPerHour,
+            costPerSession,
+            avgRevenuePerHour,
+            taxExpense,
+            payrollAndSsExpense
         };
     });
 
@@ -365,6 +463,150 @@ export const getAcademicYearData = async (startYear: number = 2026): Promise<Aca
     const averageMonthlyExpenses = Math.round((totalBankExpenses / divisor) * 100) / 100;
     const averageMonthlyNet = Math.round((totalBankNet / divisor) * 100) / 100;
 
+    // ===== ESTUDIO DE COSTE POR HORA DE TERAPIA (sobre meses con extracto bancario + actividad) =====
+    const STANDARD_RATE = 40;
+    const analyzedMonths = months.filter(m => m.hasBankStatement && m.billableHours > 0);
+    const monthsAnalyzed = analyzedMonths.length;
+    const sampleDiv = Math.max(1, monthsAnalyzed);
+
+    const totalExpensesAnalyzed = Math.round(analyzedMonths.reduce((s, m) => s + m.bankExpenses, 0) * 100) / 100;
+    const totalBillableHours = Math.round(analyzedMonths.reduce((s, m) => s + m.billableHours, 0) * 10) / 10;
+    const totalBillableSessions = analyzedMonths.reduce((s, m) => s + m.billableSessions, 0);
+    const totalStandard40Sessions = analyzedMonths.reduce((s, m) => s + m.standard40Sessions, 0);
+    const totalDiscountedSessions = analyzedMonths.reduce((s, m) => s + m.discountedStandardSessions, 0);
+    const totalCrmBilledAnalyzed = Math.round(analyzedMonths.reduce((s, m) => s + m.crmBilled, 0) * 100) / 100;
+    const totalTaxesInSample = Math.round((expensesByCategoryAnalyzed.IMPUESTOS_TASAS || 0) * 100) / 100;
+
+    const avgMonthlyExpenses = Math.round((totalExpensesAnalyzed / sampleDiv) * 100) / 100;
+    const avgMonthlyBillableHours = Math.round((totalBillableHours / sampleDiv) * 10) / 10;
+    const avgMonthlyBillableSessions = Math.round((totalBillableSessions / sampleDiv) * 10) / 10;
+    const avgMonthlyStandard40Sessions = Math.round((totalStandard40Sessions / sampleDiv) * 10) / 10;
+    const avgMonthlyDiscountedSessions = Math.round((totalDiscountedSessions / sampleDiv) * 10) / 10;
+    const standard40SharePercent = totalBillableSessions > 0
+        ? Math.round(((totalStandard40Sessions + totalDiscountedSessions) / totalBillableSessions) * 100)
+        : 0;
+
+    const costPerHour = totalBillableHours > 0
+        ? Math.round((totalExpensesAnalyzed / totalBillableHours) * 100) / 100
+        : 0;
+    const costPerSession = totalBillableSessions > 0
+        ? Math.round((totalExpensesAnalyzed / totalBillableSessions) * 100) / 100
+        : 0;
+    const avgRevenuePerHour = totalBillableHours > 0
+        ? Math.round((totalCrmBilledAnalyzed / totalBillableHours) * 100) / 100
+        : 0;
+
+    const marginPerHourAt40 = Math.round((STANDARD_RATE - costPerHour) * 100) / 100;
+    const marginPercentAt40 = Math.round(((STANDARD_RATE - costPerHour) / STANDARD_RATE) * 1000) / 10;
+    const marginPerSessionAt40 = Math.round((STANDARD_RATE - costPerSession) * 100) / 100;
+    const marginPercentSessionAt40 = Math.round(((STANDARD_RATE - costPerSession) / STANDARD_RATE) * 1000) / 10;
+    const breakEvenHoursAt40 = Math.round((avgMonthlyExpenses / STANDARD_RATE) * 10) / 10;
+    const safetyMarginPercent = avgMonthlyBillableHours > 0
+        ? Math.round(((avgMonthlyBillableHours - breakEvenHoursAt40) / avgMonthlyBillableHours) * 1000) / 10
+        : 0;
+
+    // Bloques agrupados de coste por hora (suman exactamente el 100% del gasto bancario)
+    const blockDefs: { id: string; label: string; cats: FinancialCategory[]; color: string; description: string }[] = [
+        {
+            id: 'personal',
+            label: 'Personal y Seguridad Social',
+            cats: ['NOMINAS_EQUIPO', 'SEGURIDAD_SOCIAL'],
+            color: '#6366f1',
+            description: 'Nóminas netas del equipo y cotizaciones TGSS (Régimen General y Autónomos)'
+        },
+        {
+            id: 'impuestos',
+            label: 'Impuestos y Retenciones (AEAT)',
+            cats: ['IMPUESTOS_TASAS'],
+            color: '#f43f5e',
+            description: 'IRPF trimestral de nóminas (Mod. 111), alquiler (Mod. 115) y tributos'
+        },
+        {
+            id: 'local',
+            label: 'Local, Suministros y Teléfono',
+            cats: ['ALQUILER_LOCAL', 'SUMINISTROS', 'COMUNICACIONES'],
+            color: '#f59e0b',
+            description: 'Renta del centro, luz, agua, fibra óptica y telefonía'
+        },
+        {
+            id: 'prestamos_formacion',
+            label: 'Financiación y Formación (UNIR)',
+            cats: ['FINANCIERO_PRESTAMOS', 'FORMACION_UNIVERSIDAD'],
+            color: '#ec4899',
+            description: 'Amortización de préstamos y convenios de formación continua'
+        },
+        {
+            id: 'servicios_seguros',
+            label: 'Asesoría, Seguros y Operativa',
+            cats: ['SERVICIOS_PROFESIONALES', 'SEGUROS', 'SOFTWARE_SERVICIOS', 'COMISIONES_BANCARIAS', 'MATERIAL_MANTENIMIENTO', 'OTROS_GASTOS'],
+            color: '#0ea5e9',
+            description: 'Supervisión clínica, LOPD, PRL, seguros, alarmas, TPV, material y software'
+        }
+    ];
+
+    const breakdown: CostBlockBreakdown[] = blockDefs
+        .map(b => {
+            const totalAmount = Math.round(b.cats.reduce((s, c) => s + (expensesByCategoryAnalyzed[c] || 0), 0) * 100) / 100;
+            const monthlyAverage = Math.round((totalAmount / sampleDiv) * 100) / 100;
+            const blockCostPerHour = totalBillableHours > 0 ? Math.round((totalAmount / totalBillableHours) * 100) / 100 : 0;
+            const percentageOfCost = totalExpensesAnalyzed > 0 ? Math.round((totalAmount / totalExpensesAnalyzed) * 1000) / 10 : 0;
+            const percentageOf40 = Math.round((blockCostPerHour / STANDARD_RATE) * 1000) / 10;
+            return {
+                id: b.id,
+                label: b.label,
+                totalAmount,
+                monthlyAverage,
+                costPerHour: blockCostPerHour,
+                percentageOfCost,
+                percentageOf40,
+                color: b.color,
+                description: b.description
+            };
+        })
+        .filter(b => b.totalAmount > 0);
+
+    const therapyCostStudy: TherapyCostStudyData = {
+        standardRate: STANDARD_RATE,
+        monthsAnalyzed,
+        analyzedMonthLabels: analyzedMonths.map(m => m.shortLabel),
+        totalExpensesAnalyzed,
+        avgMonthlyExpenses,
+        totalBillableHours,
+        avgMonthlyBillableHours,
+        totalBillableSessions,
+        avgMonthlyBillableSessions,
+        avgMonthlyStandard40Sessions,
+        avgMonthlyDiscountedSessions,
+        standard40SharePercent,
+        costPerHour,
+        costPerSession,
+        avgRevenuePerHour,
+        marginPerHourAt40,
+        marginPercentAt40,
+        marginPerSessionAt40,
+        marginPercentSessionAt40,
+        breakEvenHoursAt40,
+        safetyMarginPercent,
+        hasQuarterlyTaxesInSample: totalTaxesInSample > 0,
+        totalTaxesInSample,
+        capitalInjectionsDetected: Math.round(capitalInjectionsDetected * 100) / 100,
+        breakdown,
+        monthlySeries: analyzedMonths.map(m => ({
+            monthKey: m.monthKey,
+            shortLabel: m.shortLabel,
+            monthLabel: m.monthLabel,
+            bankExpenses: m.bankExpenses,
+            billableHours: m.billableHours,
+            billableSessions: m.billableSessions,
+            standard40Sessions: m.standard40Sessions,
+            costPerHour: m.costPerHour,
+            costPerSession: m.costPerSession,
+            marginAt40: Math.round((STANDARD_RATE - m.costPerHour) * 100) / 100,
+            taxExpense: m.taxExpense,
+            payrollAndSsExpense: m.payrollAndSsExpense
+        }))
+    };
+
     return {
         academicYearKey: `${startYear}-${startYear + 1}`,
         academicYearLabel: `Curso ${startYear} / ${startYear + 1} (Septiembre - Septiembre)`,
@@ -384,7 +626,8 @@ export const getAcademicYearData = async (startYear: number = 2026): Promise<Aca
             averageMonthlyExpenses,
             averageMonthlyNet,
             activeMonthsWithData: monthsWithActivity
-        }
+        },
+        therapyCostStudy
     };
 };
 
